@@ -90,6 +90,7 @@ public struct BalanceInfo: Equatable {
     }
 
     public var unspendable: Int {
-        unspendableNotRelayed + unspendableTimeLocked
+        // saturating: identical to `+` unless stored outputs hold invalid values
+        unspendableNotRelayed.saturatingAdding(unspendableTimeLocked)
     }
 }

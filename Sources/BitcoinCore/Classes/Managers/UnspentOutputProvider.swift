@@ -78,9 +78,10 @@ extension UnspentOutputProvider: IUnspentOutputProvider {
 
 extension UnspentOutputProvider: IBalanceProvider {
     var balanceInfo: BalanceInfo {
-        let spendable = spendableUtxo(filters: UtxoFilters()).map(\.output.value).reduce(0, +)
-        let unspendableTimeLocked = unspendableTimeLockedUtxo.map(\.output.value).reduce(0, +)
-        let unspendableNotRelayed = unspendableNotRelayedUtxo.map(\.output.value).reduce(0, +)
+        // saturating: identical to `reduce(0, +)` unless stored outputs hold invalid values
+        let spendable = spendableUtxo(filters: UtxoFilters()).map(\.output.value).saturatingSum()
+        let unspendableTimeLocked = unspendableTimeLockedUtxo.map(\.output.value).saturatingSum()
+        let unspendableNotRelayed = unspendableNotRelayedUtxo.map(\.output.value).saturatingSum()
 
         return BalanceInfo(spendable: spendable, unspendableTimeLocked: unspendableTimeLocked, unspendableNotRelayed: unspendableNotRelayed)
     }

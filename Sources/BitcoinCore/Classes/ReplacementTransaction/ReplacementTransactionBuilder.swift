@@ -33,13 +33,13 @@ class ReplacementTransactionBuilder {
             outputs: fixedOutputs + outputs
         )
 
-        let inputsValue = utxo.map(\.value).reduce(0, +)
-        let outputsValue = (fixedOutputs + outputs).map(\.value).reduce(0, +)
-        let fee = inputsValue - outputsValue
+        let inputsValue = try utxo.map(\.value).checkedSum()
+        let outputsValue = try (fixedOutputs + outputs).map(\.value).checkedSum()
+        let fee = try inputsValue.checkedSubtracting(outputsValue)
         let feeRate = fee / size
 
         if feeRate < minFeeRate {
-            minFee = minFeeRate * size
+            minFee = try minFeeRate.checkedMultiplying(by: size)
         }
 
         if fee >= minFee {
@@ -51,7 +51,7 @@ class ReplacementTransactionBuilder {
         }
 
         let output = Output(original: outputs.removeFirst())
-        output.value = output.value - (minFee - fee)
+        output.value = try output.value.checkedSubtracting(minFee.checkedSubtracting(fee))
 
         guard output.value > dustCalculator.dust(type: output.scriptType) else {
             return nil
@@ -167,18 +167,19 @@ class ReplacementTransactionBuilder {
         let unusedUtxo = unspentOutputProvider
             .confirmedSpendableUtxo(filters: UtxoFilters())
             .sorted(by: { a, b in a.output.value < b.output.value })
-        let originalInputsValue = fixedUtxo.map(\.value).reduce(0, +)
+        let originalInputsValue = try fixedUtxo.map(\.value).checkedSum()
+        let cancelOutputValue = try originalInputsValue.checkedSubtracting(minFee)
         var optimalReplacement: (inputs: [UnspentOutput], outputs: [Output], fee: Int)?
 
         var utxoCount = 0
         repeat {
-            guard originalInputsValue - minFee >= dustCalculator.dust(type: userAddress.scriptType) else {
+            guard cancelOutputValue >= dustCalculator.dust(type: userAddress.scriptType) else {
                 utxoCount += 1
                 continue
             }
 
             let utxo = Array(unusedUtxo.prefix(utxoCount))
-            let outputs = [factory.output(withIndex: 0, address: userAddress, value: originalInputsValue - minFee, publicKey: publicKey)]
+            let outputs = [factory.output(withIndex: 0, address: userAddress, value: cancelOutputValue, publicKey: publicKey)]
 
             if let replacement = try replacementTransaction(
                 minFee: minFee, minFeeRate: originalFeeRate,
@@ -235,7 +236,7 @@ class ReplacementTransactionBuilder {
 
         let originalFeeRate = Int(originalFee / originalSize)
         let descendantTransactions = storage.descendantTransactionsFullInfo(of: transactionHash)
-        let absoluteFee = descendantTransactions.map { $0.metaData.fee ?? 0 }.reduce(0, +)
+        let absoluteFee = try descendantTransactions.map { $0.metaData.fee ?? 0 }.checkedSum()
 
         guard descendantTransactions.allSatisfy({ $0.transactionWithBlock.transaction.conflictingTxHash == nil }),
               !conflictsResolver.isTransactionReplaced(transaction: originalFullInfo.fullTransaction)
@@ -296,7 +297,10 @@ class ReplacementTransactionBuilder {
         }
 
         let descendantTransactions = storage.descendantTransactionsFullInfo(of: transactionHash)
-        let absoluteFee = descendantTransactions.map { $0.metaData.fee ?? 0 }.reduce(0, +)
+        // nil (can't replace) instead of trapping if invalid stored values overflow
+        guard let absoluteFee = try? descendantTransactions.map({ $0.metaData.fee ?? 0 }).checkedSum() else {
+            return nil
+        }
 
         guard descendantTransactions.allSatisfy({ $0.transactionWithBlock.transaction.conflictingTxHash == nil }),
               !conflictsResolver.isTransactionReplaced(transaction: originalFullInfo.fullTransaction)
@@ -320,25 +324,32 @@ class ReplacementTransactionBuilder {
             }
 
             originalSize = (try? sizeCalculator.transactionSize(previousOutputs: fixedUtxo, outputs: fixedOutputs)) ?? 0
-            removableOutputsValue = sortedOutputs.map(\.value).reduce(0, +)
+            guard let value = try? sortedOutputs.map(\.value).checkedSum() else {
+                return nil
+            }
+            removableOutputsValue = value
         case let .cancel(userAddress, _):
             let dustValue = dustCalculator.dust(type: userAddress.scriptType)
             let fixedOutputs = [factory.output(withIndex: 0, address: userAddress, value: dustValue, publicKey: nil)]
             originalSize = (try? sizeCalculator.transactionSize(previousOutputs: fixedUtxo, outputs: fixedOutputs)) ?? 0
-            removableOutputsValue = originalFullInfo.outputs.map(\.value).reduce(0, +) - dustValue
+            guard let value = try? originalFullInfo.outputs.map(\.value).checkedSum().checkedSubtracting(dustValue) else {
+                return nil
+            }
+            removableOutputsValue = value
         }
 
-        let confirmedUtxoTotalValue = unspentOutputProvider
+        guard let confirmedUtxoTotalValue = try? unspentOutputProvider
             .confirmedSpendableUtxo(filters: UtxoFilters())
-            .map(\.output.value).reduce(0, +)
-
-        guard absoluteFee <= originalFee + removableOutputsValue + confirmedUtxoTotalValue else {
+            .map(\.output.value).checkedSum(),
+            let maxFee = try? originalFee.checkedAdding(removableOutputsValue).checkedAdding(confirmedUtxoTotalValue),
+            absoluteFee <= maxFee
+        else {
             return nil
         }
 
         return (
             originalTransactionSize: originalSize,
-            feeRange: absoluteFee ..< originalFee + removableOutputsValue + confirmedUtxoTotalValue
+            feeRange: absoluteFee ..< maxFee
         )
     }
 }

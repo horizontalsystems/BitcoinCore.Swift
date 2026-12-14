@@ -102,7 +102,7 @@ extension InputSetter: IInputSetter {
 
         // Calculate fee
         let transactionSize = transactionSizeCalculator.transactionSize(previousOutputs: [unspentOutput.output], outputScriptTypes: [mutableTransaction.recipientAddress.scriptType], memo: mutableTransaction.memo, pluginDataOutputSize: 0)
-        let fee = transactionSize * feeRate
+        let fee = try transactionSize.checkedMultiplying(by: feeRate)
 
         guard fee < unspentOutput.output.value else {
             throw UnspentOutputError.feeMoreThanValue
@@ -110,7 +110,7 @@ extension InputSetter: IInputSetter {
 
         // Add to mutable transaction
         try mutableTransaction.add(inputToSign: input(fromUnspentOutput: unspentOutput, rbfEnabled: params.rbfEnabled))
-        mutableTransaction.recipientValue = unspentOutput.output.value - fee
+        mutableTransaction.recipientValue = try unspentOutput.output.value.checkedSubtracting(fee)
     }
 }
 

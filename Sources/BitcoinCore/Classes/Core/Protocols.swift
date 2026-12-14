@@ -70,7 +70,7 @@ public protocol IStorage: IOutputStorage {
     func peerAddressExist(address: String) -> Bool
     func save(peerAddresses: [PeerAddress])
     func deletePeerAddress(byIp ip: String) throws
-    func set(connectionTime: Double, toPeerAddress: String)
+    func set(connectionTime: Double, toPeerAddress: String) throws
 
     var apiBlockHashesCount: Int { get }
     var blockchainBlockHashes: [BlockHash] { get }
@@ -523,16 +523,19 @@ public protocol IMessage {
 }
 
 protocol INetworkMessageParser {
-    func parse(data: Data) -> NetworkMessage?
+    /// Returns nil when more bytes are needed; throws when the data is malformed.
+    func parse(data: Data) throws -> NetworkMessage?
 }
 
 public protocol IMessageParser {
     var id: String { get }
-    func parse(data: Data) -> IMessage
+    /// Throws on a truncated or malformed payload; `NetworkMessageParser` wraps the error in
+    /// `BitcoinCoreErrors.NetworkMessageParsing.invalidPayload` and the peer gets disconnected.
+    func parse(data: Data) throws -> IMessage
 }
 
 protocol IBlockHeaderParser {
-    func parse(byteStream: ByteStream) -> BlockHeader
+    func parse(byteStream: ByteStream) throws -> BlockHeader
 }
 
 protocol INetworkMessageSerializer {

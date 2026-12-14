@@ -20,7 +20,6 @@ class UnspentOutputQueue {
 
     var changeOutputDust: Int = 0
     var selectedOutputs = [UnspentOutput]()
-    var totalValue = 0
 
     var changeType: ScriptType {
         var _changeType = params.changeType
@@ -44,17 +43,14 @@ class UnspentOutputQueue {
 
     func push(output: UnspentOutput) {
         selectedOutputs.append(output)
-        totalValue += output.output.value
 
         if let limit = params.outputsLimit, limit > 0, selectedOutputs.count > limit {
-            totalValue -= selectedOutputs.first?.output.value ?? 0
             selectedOutputs.removeFirst()
         }
     }
 
     func set(outputs: [UnspentOutput]) {
         selectedOutputs.removeAll()
-        totalValue = 0
 
         outputs.forEach { push(output: $0) }
     }
@@ -63,17 +59,17 @@ class UnspentOutputQueue {
     // we can calculate the amount the user will receive and the potential amount that can be returned to the sender
     private func values(value: Int, total: Int, fee: Int) throws -> (receive: Int, remainder: Int) {
         // will receive
-        let receiveValue = params.sendParams.senderPay ? value : value - fee
+        let receiveValue = try params.sendParams.senderPay ? value : value.checkedSubtracting(fee)
         // should send
-        let sentValue = params.sendParams.senderPay ? value + fee : value
+        let sentValue = try params.sendParams.senderPay ? value.checkedAdding(fee) : value
 
         // If the total value of outputs is less than required, throw notEnough
-        if totalValue < sentValue { throw BitcoinCoreErrors.SendValueErrors.notEnough }
+        if total < sentValue { throw BitcoinCoreErrors.SendValueErrors.notEnough }
         // if receiveValue less than dust, just throw error
         if receiveValue <= recipientOutputDust { throw BitcoinCoreErrors.SendValueErrors.dust(recipientOutputDust) }
 
         // The remainder after sending the required amount to the recipient
-        let remainder = total - receiveValue - fee
+        let remainder = try total.checkedSubtracting(receiveValue).checkedSubtracting(fee)
 
         return (receive: receiveValue, remainder: remainder)
     }
@@ -86,22 +82,25 @@ class UnspentOutputQueue {
             throw BitcoinCoreErrors.TransactionSendError.invalidParameters
         }
 
+        // Sum of the selected outputs; throws instead of trapping if invalid stored values overflow
+        let totalValue = try selectedOutputs.map(\.output.value).checkedSum()
+
         // Calculate the possibility of sending without change
-        let feeWithoutChange = sizeCalculator.transactionSize(
+        let feeWithoutChange = try sizeCalculator.transactionSize(
             previousOutputs: selectedOutputs.map(\.output),
             outputScriptTypes: [params.outputScriptType],
             memo: params.sendParams.memo,
             pluginDataOutputSize: params.pluginDataOutputSize
-        ) * feeRate
+        ).checkedMultiplying(by: feeRate)
 
         // Calculate the values with which a transaction can be sent
         let sendValues = try values(value: value, total: totalValue, fee: feeWithoutChange)
 
         // Calculate how much is needed for change
-        let changeFee = sizeCalculator.outputSize(type: changeType) * feeRate
+        let changeFee = try sizeCalculator.outputSize(type: changeType).checkedMultiplying(by: feeRate)
 
         // Calculate how much will remain after adding the change
-        let remainder = sendValues.remainder - changeFee
+        let remainder = try sendValues.remainder.checkedSubtracting(changeFee)
 
         // If this value is less than 'dust', then we'll leave it without change (the remainder will go towards the network fee)
         if remainder <= recipientOutputDust {

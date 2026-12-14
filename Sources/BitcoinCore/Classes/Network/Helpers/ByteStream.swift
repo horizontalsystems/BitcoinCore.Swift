@@ -9,6 +9,10 @@
 import Foundation
 import HsExtensions
 
+/// Sequential, bounds-checked reader over a `Data` buffer.
+///
+/// Every read throws `BitcoinCoreErrors.Deserialization` instead of trapping when the
+/// buffer does not contain enough bytes, so it is safe to use on untrusted input such as P2P messages.
 public class ByteStream {
     public let data: Data
     private var offset = 0
@@ -17,63 +21,102 @@ public class ByteStream {
         data.count - offset
     }
 
+    /// The next byte without consuming it, or `nil` at the end of the data.
     public var last: UInt8? {
-        data[offset]
+        offset < data.count ? data[data.startIndex + offset] : nil
     }
 
     public init(_ data: Data) {
         self.data = data
     }
 
-    public func read<T>(_ type: T.Type) -> T {
+    private func ensureAvailable(_ count: Int) throws {
+        guard count >= 0, count <= availableBytes else {
+            throw BitcoinCoreErrors.Deserialization.notEnoughData(needed: count, available: availableBytes)
+        }
+    }
+
+    /// Reads `MemoryLayout<T>.size` raw bytes as `T` (same decoding as before; host byte order is little-endian on all
+    /// supported platforms). The generic signature is deliberately left unconstrained as on master.
+    public func read<T>(_ type: T.Type) throws -> T {
         let size = MemoryLayout<T>.size
-        let value = data[offset ..< (offset + size)].hs.to(type: type)
+        try ensureAvailable(size)
+
+        let start = data.startIndex + offset
+        let value = data[start ..< (start + size)].hs.to(type: type)
         offset += size
         return value
     }
 
-    public func read(_: VarInt.Type) -> VarInt {
-        guard data.count > offset else {
+    /// Reads a variable-length integer. Returns `VarInt(0)` when called exactly at the end of the data;
+    /// throws when the value itself is truncated.
+    public func read(_: VarInt.Type) throws -> VarInt {
+        guard availableBytes > 0 else {
             return VarInt(0)
         }
 
-        let len = data[offset ..< (offset + 1)].hs.to(type: UInt8.self)
+        let prefix = try read(UInt8.self)
         let length: UInt64
-        switch len {
-        case 0 ... 252:
-            length = UInt64(len)
-            offset += 1
-        case 0xFD:
-            offset += 1
-            length = UInt64(data[offset ..< (offset + 2)].hs.to(type: UInt16.self))
-            offset += 2
-        case 0xFE:
-            offset += 1
-            length = UInt64(data[offset ..< (offset + 4)].hs.to(type: UInt32.self))
-            offset += 4
-        case 0xFF:
-            offset += 1
-            length = UInt64(data[offset ..< (offset + 8)].hs.to(type: UInt64.self))
-            offset += 8
-        default:
-            offset += 1
-            length = UInt64(data[offset ..< (offset + 8)].hs.to(type: UInt64.self))
-            offset += 8
+        switch prefix {
+        case 0xFD: length = try UInt64(read(UInt16.self))
+        case 0xFE: length = try UInt64(read(UInt32.self))
+        case 0xFF: length = try read(UInt64.self)
+        default: length = UInt64(prefix)
         }
         return VarInt(length)
     }
 
-    public func read(_: VarString.Type) -> VarString {
-        let length = read(VarInt.self).underlyingValue
-        let size = Int(length)
-        let value = data[offset ..< (offset + size)].hs.to(type: String.self)
-        offset += size
-        return VarString(value, length: size)
+    /// Reads a length-prefixed string. NUL bytes are removed; non-ASCII bytes are decoded as UTF-8 (invalid sequences replaced).
+    public func read(_: VarString.Type) throws -> VarString {
+        let length = try read(VarInt.self).underlyingValue
+        guard let size = Int(exactly: length) else {
+            throw BitcoinCoreErrors.Deserialization.invalidLength
+        }
+        let bytes = try read(Data.self, count: size)
+        return VarString(ByteStream.string(from: bytes), length: size)
     }
 
-    public func read(_: Data.Type, count: Int) -> Data {
-        let value = data[offset ..< (offset + count)]
+    public func read(_: Data.Type, count: Int) throws -> Data {
+        guard count >= 0 else {
+            throw BitcoinCoreErrors.Deserialization.invalidLength
+        }
+        try ensureAvailable(count)
+
+        let start = data.startIndex + offset
+        let value = data[start ..< (start + count)]
         offset += count
         return Data(value)
+    }
+
+    /// Reads a VarInt item count and validates it against `maxItems` and against the bytes left in
+    /// the stream, assuming every item takes at least `minItemSize` bytes.
+    public func readCount(maxItems: Int, minItemSize: Int) throws -> Int {
+        let rawCount = try read(VarInt.self).underlyingValue
+        guard let count = Int(exactly: rawCount), count <= maxItems else {
+            throw BitcoinCoreErrors.Deserialization.tooManyItems
+        }
+
+        if minItemSize > 0 {
+            let (needed, overflow) = count.multipliedReportingOverflow(by: minItemSize)
+            guard !overflow, needed <= availableBytes else {
+                throw BitcoinCoreErrors.Deserialization.tooManyItems
+            }
+        }
+
+        return count
+    }
+
+    /// Reads `count` bytes and returns a new stream over them.
+    public func subStream(count: Int) throws -> ByteStream {
+        try ByteStream(read(Data.self, count: count))
+    }
+
+    /// Decodes bytes received from the network as a string without trapping, with NUL bytes removed.
+    /// ASCII input decodes exactly as before; anything else is decoded as UTF-8 with invalid sequences replaced.
+    public static func string(from data: Data) -> String {
+        if let string = String(bytes: data, encoding: .ascii) {
+            return string.replacingOccurrences(of: "\0", with: "")
+        }
+        return String(decoding: data.filter { $0 != 0 }, as: UTF8.self)
     }
 }

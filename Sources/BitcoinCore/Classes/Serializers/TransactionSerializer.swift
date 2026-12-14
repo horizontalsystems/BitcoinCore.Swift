@@ -7,7 +7,7 @@ public enum TransactionSerializer {
         let header = transaction.header
         var data = Data()
 
-        data += UInt32(header.version)
+        data += UInt32(truncatingIfNeeded: header.version)
         if header.segWit, !withoutWitness {
             data += UInt8(0) // marker 0x00
             data += UInt8(1) // flag 0x01
@@ -30,7 +30,7 @@ public enum TransactionSerializer {
         var data = Data()
 
         if forked { // use bip143 for new transaction digest algorithm
-            data += UInt32(transaction.version)
+            data += UInt32(truncatingIfNeeded: transaction.version)
 
             let hashPrevouts = try inputsToSign.flatMap { input in
                 try TransactionInputSerializer.serializedOutPoint(input: input)
@@ -65,7 +65,7 @@ public enum TransactionSerializer {
             let hashOutputs = outputs.flatMap { TransactionOutputSerializer.serialize(output: $0) }
             data += Crypto.doubleSha256(Data(hashOutputs))
         } else {
-            data += UInt32(transaction.version)
+            data += UInt32(truncatingIfNeeded: transaction.version)
             data += VarInt(inputsToSign.count).serialized()
             data += try inputsToSign.enumerated().flatMap { index, input in
                 try TransactionInputSerializer.serializedForSignature(inputToSign: input, forCurrentInputSignature: inputIndex == index)
@@ -84,7 +84,7 @@ public enum TransactionSerializer {
 
         data += UInt8(0)
         data += UInt8(0) // SIGHASH_DEFAULT
-        data += UInt32(transaction.version)
+        data += UInt32(truncatingIfNeeded: transaction.version)
         data += UInt32(transaction.lockTime)
 
         // Input outputs
@@ -96,7 +96,7 @@ public enum TransactionSerializer {
         // Output values
         var outputValues = Data()
         for input in inputsToSign {
-            outputValues += UInt64(input.previousOutput.value)
+            outputValues += UInt64(truncatingIfNeeded: input.previousOutput.value)
         }
         data += Crypto.sha256(outputValues)
 
@@ -121,44 +121,46 @@ public enum TransactionSerializer {
         return data
     }
 
-    public static func deserialize(data: Data) -> FullTransaction {
-        deserialize(byteStream: ByteStream(data))
+    public static func deserialize(data: Data) throws -> FullTransaction {
+        try deserialize(byteStream: ByteStream(data))
     }
 
-    public static func deserialize(byteStream: ByteStream, withoutWitness: Bool = false) -> FullTransaction {
+    /// Throws `BitcoinCoreErrors.Deserialization` on truncated or malformed data.
+    public static func deserialize(byteStream: ByteStream, withoutWitness: Bool = false) throws -> FullTransaction {
         let transaction = Transaction()
         var inputs = [Input]()
         var outputs = [Output]()
 
-        transaction.version = Int(byteStream.read(Int32.self))
+        transaction.version = try Int(byteStream.read(Int32.self))
         // peek at marker
         if !withoutWitness, let marker = byteStream.last {
             transaction.segWit = marker == 0
         }
         // marker, flag
         if transaction.segWit {
-            _ = byteStream.read(Int16.self)
+            _ = try byteStream.read(Int16.self)
         }
 
-        let txInCount = byteStream.read(VarInt.self)
-        for _ in 0 ..< Int(txInCount.underlyingValue) {
-            inputs.append(TransactionInputSerializer.deserialize(byteStream: byteStream))
+        // Minimum serialized sizes: input 41 bytes (32 hash + 4 index + 1 script length + 4 sequence), output 9 bytes (8 value + 1 script length)
+        let txInCount = try byteStream.readCount(maxItems: byteStream.availableBytes, minItemSize: 41)
+        for _ in 0 ..< txInCount {
+            try inputs.append(TransactionInputSerializer.deserialize(byteStream: byteStream))
         }
 
-        let txOutCount = byteStream.read(VarInt.self)
-        for i in 0 ..< Int(txOutCount.underlyingValue) {
-            let output = TransactionOutputSerializer.deserialize(byteStream: byteStream)
+        let txOutCount = try byteStream.readCount(maxItems: byteStream.availableBytes, minItemSize: 9)
+        for i in 0 ..< txOutCount {
+            let output = try TransactionOutputSerializer.deserialize(byteStream: byteStream)
             output.index = i
             outputs.append(output)
         }
 
         if transaction.segWit {
-            for i in 0 ..< Int(txInCount.underlyingValue) {
-                inputs[i].witnessData = DataListSerializer.deserialize(byteStream: byteStream)
+            for i in inputs.indices {
+                inputs[i].witnessData = try DataListSerializer.deserialize(byteStream: byteStream)
             }
         }
 
-        transaction.lockTime = Int(byteStream.read(UInt32.self))
+        transaction.lockTime = try Int(byteStream.read(UInt32.self))
 
         return FullTransaction(header: transaction, inputs: inputs, outputs: outputs)
     }
