@@ -143,14 +143,16 @@ extension Output {
         }
 
         // read first byte to get data length and parse first message
+        // malformed payload (e.g. from a received transaction) means no memo
         let byteStream = ByteStream(payload)
-        _ = byteStream.read(UInt8.self) // read op_return
-        let length = byteStream.read(VarInt.self).underlyingValue
-        if byteStream.availableBytes >= length {
-            let data = byteStream.read(Data.self, count: Int(length))
-            return String(data: data, encoding: .utf8) // TODO: make memo manager if need parse not only memo (some instructions)
+        guard (try? byteStream.read(UInt8.self)) != nil, // read op_return
+              let length = try? byteStream.read(VarInt.self).underlyingValue,
+              byteStream.availableBytes >= length,
+              let data = try? byteStream.read(Data.self, count: Int(length))
+        else {
+            return nil
         }
 
-        return nil
+        return String(data: data, encoding: .utf8) // TODO: make memo manager if need parse not only memo (some instructions)
     }
 }

@@ -14,10 +14,10 @@ public struct NetworkAddress {
         self.port = port
     }
 
-    init(byteStream: ByteStream) {
-        services = byteStream.read(UInt64.self)
+    init(byteStream: ByteStream) throws {
+        services = try byteStream.read(UInt64.self)
 
-        let addrData = byteStream.read(Data.self, count: 16)
+        let addrData = try byteStream.read(Data.self, count: 16)
         let addr = ipv6(from: addrData)
         if addr.hasPrefix("0000:0000:0000:0000:0000:ffff") {
             address = "0000:0000:0000:0000:0000:ffff:" + ipv4(from: addrData)
@@ -25,7 +25,7 @@ public struct NetworkAddress {
             address = addr
         }
 
-        port = byteStream.read(UInt16.self)
+        port = try byteStream.read(UInt16.self)
     }
 
     func serialized() -> Data {

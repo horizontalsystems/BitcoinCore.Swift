@@ -17,12 +17,13 @@ extension TransactionFeeCalculator: ITransactionFeeCalculator {
         try recipientSetter.setRecipient(to: mutableTransaction, params: params, skipChecks: true)
         let outputInfo = try inputSetter.setInputs(to: mutableTransaction, params: params)
 
-        let inputsTotalValue = mutableTransaction.inputsToSign.reduce(0) { total, input in total + input.previousOutput.value }
-        let outputsTotalValue = mutableTransaction.recipientValue + mutableTransaction.changeValue
+        let inputsTotalValue = try mutableTransaction.inputsToSign.map(\.previousOutput.value).checkedSum()
+        let outputsTotalValue = try mutableTransaction.recipientValue.checkedAdding(mutableTransaction.changeValue)
+        let fee = try inputsTotalValue.checkedSubtracting(outputsTotalValue)
 
         return BitcoinSendInfo(
             unspentOutputs: outputInfo.unspentOutputs,
-            fee: inputsTotalValue - outputsTotalValue,
+            fee: fee,
             changeValue: outputInfo.changeInfo?.value,
             changeAddress: outputInfo.changeInfo?.address
         )

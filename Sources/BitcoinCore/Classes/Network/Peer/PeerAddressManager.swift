@@ -78,7 +78,12 @@ extension PeerAddressManager: IPeerAddressManager {
 
     func markConnected(peer: IPeer) {
         queue.sync {
-            storage.set(connectionTime: peer.connectionTime, toPeerAddress: peer.host)
+            do {
+                try storage.set(connectionTime: peer.connectionTime, toPeerAddress: peer.host)
+            } catch {
+                // a failed bookkeeping write must not stop the peer handshake
+                print("Failed: \(error)")
+            }
         }
     }
 }

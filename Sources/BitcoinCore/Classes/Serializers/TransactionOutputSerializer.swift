@@ -13,10 +13,17 @@ enum TransactionOutputSerializer {
         return data
     }
 
-    static func deserialize(byteStream: ByteStream) -> Output {
-        let value = Int(byteStream.read(Int64.self))
-        let scriptLength: VarInt = byteStream.read(VarInt.self)
-        let lockingScript = byteStream.read(Data.self, count: Int(scriptLength.underlyingValue))
+    static func deserialize(byteStream: ByteStream) throws -> Output {
+        let value = try Int(byteStream.read(Int64.self))
+        // no coin allows negative output values; no upper bound on purpose (coins have different supplies)
+        guard value >= 0 else {
+            throw BitcoinCoreErrors.Deserialization.negativeValue
+        }
+        let scriptLength: VarInt = try byteStream.read(VarInt.self)
+        guard let scriptSize = Int(exactly: scriptLength.underlyingValue) else {
+            throw BitcoinCoreErrors.Deserialization.invalidLength
+        }
+        let lockingScript = try byteStream.read(Data.self, count: scriptSize)
 
         return Output(withValue: value, index: 0, lockingScript: lockingScript)
     }

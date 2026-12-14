@@ -27,14 +27,14 @@ public struct Checkpoint {
     private static func readBlock(data: Data) throws -> Block {
         let byteStream = ByteStream(data)
 
-        let version = Int(byteStream.read(Int32.self))
-        let previousBlockHeaderHash = byteStream.read(Data.self, count: 32)
-        let merkleRoot = byteStream.read(Data.self, count: 32)
-        let timestamp = Int(byteStream.read(UInt32.self))
-        let bits = Int(byteStream.read(UInt32.self))
-        let nonce = Int(byteStream.read(UInt32.self))
-        let height = Int(byteStream.read(UInt32.self))
-        let headerHash = byteStream.read(Data.self, count: 32)
+        let version = try Int(byteStream.read(Int32.self))
+        let previousBlockHeaderHash = try byteStream.read(Data.self, count: 32)
+        let merkleRoot = try byteStream.read(Data.self, count: 32)
+        let timestamp = try Int(byteStream.read(UInt32.self))
+        let bits = try Int(byteStream.read(UInt32.self))
+        let nonce = try Int(byteStream.read(UInt32.self))
+        let height = try Int(byteStream.read(UInt32.self))
+        let headerHash = try byteStream.read(Data.self, count: 32)
 
         let header = BlockHeader(
             version: version,

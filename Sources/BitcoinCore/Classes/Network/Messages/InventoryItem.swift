@@ -12,9 +12,9 @@ public struct InventoryItem {
         self.hash = hash
     }
 
-    public init(byteStream: ByteStream) {
-        type = byteStream.read(Int32.self)
-        hash = byteStream.read(Data.self, count: 32)
+    public init(byteStream: ByteStream) throws {
+        type = try byteStream.read(Int32.self)
+        hash = try byteStream.read(Data.self, count: 32)
     }
 
     public func serialized() -> Data {

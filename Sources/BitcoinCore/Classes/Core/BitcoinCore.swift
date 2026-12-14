@@ -228,14 +228,14 @@ public extension BitcoinCore {
         } else {
             let allSpendable = unspentOutputSelector.allSpendable(filters: params.utxoFilters)
             let outputs: [UnspentOutput] = params.unspentOutputs.map { $0.outputs(from: allSpendable) } ?? allSpendable
-            balance = outputs.map(\.output.value).reduce(0, +)
+            balance = try outputs.map(\.output.value).checkedSum()
         }
 
         params.value = balance
         params.senderPay = false
         let sendAllFee = try transactionFeeCalculator.sendInfo(params: params).fee
 
-        return max(0, balance - sendAllFee)
+        return try max(0, balance.checkedSubtracting(sendAllFee))
     }
 
     func minSpendableValue(params: SendParameters) throws -> Int {

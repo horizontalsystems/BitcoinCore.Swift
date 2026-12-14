@@ -61,4 +61,18 @@ public enum BitcoinCoreErrors {
     public enum Unexpected: Error {
         case unknown
     }
+
+    public enum Deserialization: Error {
+        case notEnoughData(needed: Int, available: Int)
+        case invalidLength
+        case tooManyItems
+        case negativeValue
+    }
+
+    public enum NetworkMessageParsing: Error {
+        case wrongMagic
+        case wrongChecksum
+        case payloadTooLarge(Int)
+        case invalidPayload(command: String, error: Error)
+    }
 }

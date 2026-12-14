@@ -56,12 +56,15 @@ enum TransactionInputSerializer {
         return data
     }
 
-    static func deserialize(byteStream: ByteStream) -> Input {
-        let previousOutputTxHash = byteStream.read(Data.self, count: 32)
-        let previousOutputIndex = Int(byteStream.read(UInt32.self))
-        let scriptLength: VarInt = byteStream.read(VarInt.self)
-        let signatureScript = byteStream.read(Data.self, count: Int(scriptLength.underlyingValue))
-        let sequence = Int(byteStream.read(UInt32.self))
+    static func deserialize(byteStream: ByteStream) throws -> Input {
+        let previousOutputTxHash = try byteStream.read(Data.self, count: 32)
+        let previousOutputIndex = try Int(byteStream.read(UInt32.self))
+        let scriptLength: VarInt = try byteStream.read(VarInt.self)
+        guard let scriptSize = Int(exactly: scriptLength.underlyingValue) else {
+            throw BitcoinCoreErrors.Deserialization.invalidLength
+        }
+        let signatureScript = try byteStream.read(Data.self, count: scriptSize)
+        let sequence = try Int(byteStream.read(UInt32.self))
 
         return Input(
             withPreviousOutputTxHash: previousOutputTxHash, previousOutputIndex: previousOutputIndex,

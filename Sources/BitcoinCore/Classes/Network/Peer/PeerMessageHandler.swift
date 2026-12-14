@@ -15,6 +15,8 @@ class PeerMessageHandler: ChannelInboundHandler {
 
     private var bufferSize = 4096
     private var packets: Data = .init()
+    // Set on the first parse error; all later input on this handler is dropped
+    private var failed = false
 
     private let networkMessageParser: INetworkMessageParser
 
@@ -32,17 +34,44 @@ class PeerMessageHandler: ChannelInboundHandler {
         delegate?.onChannelInactive()
     }
 
+    var bufferedBytesCount: Int {
+        packets.count
+    }
+
+    var isFailed: Bool {
+        failed
+    }
+
     func channelRead(context _: ChannelHandlerContext, data: NIOAny) {
         delegate?.onChannelRead()
 
         var buffer = unwrapInboundIn(data)
         if let bytes = buffer.readData(length: buffer.readableBytes) {
-            packets += bytes
+            handle(bytes: bytes)
+        }
+    }
+
+    func handle(bytes: Data) {
+        guard !failed else {
+            return // the stream can't be re-synchronized after malformed data; the peer is being disconnected
         }
 
+        packets += bytes
+
         while packets.count >= NetworkMessage.minimumLength {
-            guard let networkMessage = networkMessageParser.parse(data: packets) else {
-                break
+            let networkMessage: NetworkMessage
+
+            do {
+                guard let parsed = try networkMessageParser.parse(data: packets) else {
+                    break // incomplete message, wait for more bytes
+                }
+                networkMessage = parsed
+            } catch {
+                // Malformed data from the peer: drop everything, ignore any further input and let the connection disconnect the peer.
+                packets = Data()
+                failed = true
+                delegate?.onErrorCaught(error: error)
+                return
             }
 
             packets = Data(packets.dropFirst(NetworkMessage.minimumLength + Int(networkMessage.length)))

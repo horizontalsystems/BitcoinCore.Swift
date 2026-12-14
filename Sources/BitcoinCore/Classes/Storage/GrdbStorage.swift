@@ -531,8 +531,8 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func set(connectionTime: Double, toPeerAddress ip: String) {
-        _ = try! dbPool.write { db in
+    public func set(connectionTime: Double, toPeerAddress ip: String) throws {
+        _ = try dbPool.write { db in
             if let peerAddress = try PeerAddress.filter(PeerAddress.Columns.ip == ip).fetchOne(db) {
                 peerAddress.connectionTime = connectionTime
                 peerAddress.score += 1
@@ -1179,6 +1179,12 @@ extension GrdbStorage: IStorage {
             var outputs = [UnspentOutput]()
             while let row = try rows.next() {
                 let output: Output = row["output"]
+
+                // No coin allows negative output values: such rows can only come from invalid data stored by older
+                // releases and would otherwise be picked first by coin selection. Zero and positive values are kept.
+                guard output.value >= 0 else {
+                    continue
+                }
 
                 if !inputs.contains(where: { $0.previousOutputTxHash == output.transactionHash && $0.previousOutputIndex == output.index }) {
                     outputs.append(UnspentOutput(output: output, publicKey: row["publicKey"], transaction: row["transaction"], blockHeight: row["blockHeight"]))
