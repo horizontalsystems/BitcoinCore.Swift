@@ -143,8 +143,10 @@ extension BlockchairCashRestoreKeyConverter: IRestoreKeyConverter {
     public func keysForApiRestore(publicKey: PublicKey) -> [String] {
         let legacyAddress = try? addressConverter.convert(publicKey: publicKey, type: .p2pkh).stringValue
 
-        return [legacyAddress].compactMap { $0 }.map { a in
-            let index = a.index(a.startIndex, offsetBy: prefixCount)
+        return [legacyAddress].compactMap { $0 }.compactMap { a in
+            guard let index = a.index(a.startIndex, offsetBy: prefixCount, limitedBy: a.endIndex) else {
+                return nil
+            }
             return String(a[index...])
         }
     }

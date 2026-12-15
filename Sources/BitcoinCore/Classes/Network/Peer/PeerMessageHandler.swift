@@ -17,6 +17,8 @@ class PeerMessageHandler: ChannelInboundHandler {
     private var packets: Data = .init()
     // Set on the first parse error; all later input on this handler is dropped
     private var failed = false
+    // Set when the channel becomes inactive; buffered messages are no longer delivered
+    private var closed = false
 
     private let networkMessageParser: INetworkMessageParser
 
@@ -31,6 +33,8 @@ class PeerMessageHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context _: ChannelHandlerContext) {
+        closed = true
+        packets = Data()
         delegate?.onChannelInactive()
     }
 
@@ -52,13 +56,13 @@ class PeerMessageHandler: ChannelInboundHandler {
     }
 
     func handle(bytes: Data) {
-        guard !failed else {
-            return // the stream can't be re-synchronized after malformed data; the peer is being disconnected
+        guard !failed, !closed else {
+            return // the stream can't be re-synchronized after malformed data, or the channel is closed
         }
 
         packets += bytes
 
-        while packets.count >= NetworkMessage.minimumLength {
+        while !closed, packets.count >= NetworkMessage.minimumLength {
             let networkMessage: NetworkMessage
 
             do {

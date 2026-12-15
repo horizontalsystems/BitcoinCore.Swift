@@ -96,7 +96,7 @@ extension InputSetter: IInputSetter {
             throw UnspentOutputError.notSupportedScriptType
         }
 
-        guard let feeRate = params.feeRate else {
+        guard let feeRate = params.feeRate, feeRate >= 0 else {
             throw BitcoinCoreErrors.TransactionSendError.invalidParameters
         }
 

@@ -459,8 +459,10 @@ extension BitcoinCore.KitState: Equatable {
             return true
         case let (.apiSyncing(transactions: leftCount), .apiSyncing(transactions: rightCount)):
             return leftCount == rightCount
-        case let (.syncing(progress: leftProgress), .syncing(progress: rightProgress)):
-            return leftProgress == rightProgress
+        case (.syncingStarted, .syncingStarted):
+            return true
+        case let (.syncing(leftAll, leftDownloaded), .syncing(rightAll, rightDownloaded)):
+            return leftAll == rightAll && leftDownloaded == rightDownloaded
         case let (.notSynced(lhsError), .notSynced(rhsError)):
             return "\(lhsError)" == "\(rhsError)"
         default:

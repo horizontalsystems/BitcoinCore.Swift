@@ -34,9 +34,14 @@ public struct BloomFilter {
 
     init(elements: Int, falsePositiveRate: Double, randomNonce nTweak: UInt32) {
         elementsCount = elements
-        size = max(1, min(UInt32(-1.0 / pow(log(2), 2) * Double(elements) * log(falsePositiveRate)), MAX_FILTER_SIZE * 8) / 8)
+        // At least one element, so the hash function count below is finite; both values are clamped as `Double`
+        // before the conversion, so a huge element count can't overflow `UInt32`
+        let elements = Double(max(1, elements))
+        let filterBits = min(max(0, -1.0 / pow(log(2), 2) * elements * log(falsePositiveRate)), Double(MAX_FILTER_SIZE * 8))
+        size = max(1, UInt32(filterBits) / 8)
         filter = [UInt8](repeating: 0, count: Int(size))
-        nHashFuncs = max(1, min(UInt32(Double(size * UInt32(8)) / Double(elements) * log(2)), MAX_HASH_FUNCS))
+        let hashFuncs = min(max(0, Double(size * UInt32(8)) / elements * log(2)), Double(MAX_HASH_FUNCS))
+        nHashFuncs = max(1, UInt32(hashFuncs))
         self.nTweak = nTweak
     }
 

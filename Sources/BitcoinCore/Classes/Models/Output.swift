@@ -107,8 +107,8 @@ public class Output: Record {
         index = row[Columns.index]
         transactionHash = row[Columns.transactionHash]
         publicKeyPath = row[Columns.publicKeyPath]
-        changeOutput = row[Columns.changeOutput]
-        scriptType = row[Columns.scriptType]
+        changeOutput = (row[Columns.changeOutput] as Bool?) ?? false
+        scriptType = (row[Columns.scriptType] as Int?).flatMap { ScriptType(rawValue: $0) } ?? .unknown
         redeemScript = row[Columns.redeemScript]
         lockingScriptPayload = row[Columns.keyHash]
         address = row[Columns.address]

@@ -35,6 +35,19 @@ final class ByteStreamTests: XCTestCase {
         XCTAssertEqual(try stream.read(UInt16.self), 0x0201)
     }
 
+    func testReadFixedWidthAtOddOffsetsOfSlice() throws {
+        // A slice with a non-zero `startIndex`, so every multi-byte read is at an unaligned address
+        let backing = Data([0xEE, 0xEE, 0x7F, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x11, 0x22, 0x33, 0x44, 0x55])
+        let slice = backing[3...]
+        XCTAssertEqual(slice.startIndex, 3)
+
+        let stream = ByteStream(slice)
+        XCTAssertEqual(try stream.read(UInt8.self), 0x01)
+        XCTAssertEqual(try stream.read(UInt64.self), 0x1108_0706_0504_0302)
+        XCTAssertEqual(try stream.read(UInt32.self), 0x5544_3322)
+        XCTAssertEqual(stream.availableBytes, 0)
+    }
+
     // MARK: - VarInt
 
     func testReadVarInt() throws {

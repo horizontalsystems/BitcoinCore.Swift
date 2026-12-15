@@ -79,6 +79,15 @@ class GetMerkleBlocksTask: PeerTask {
         return handled
     }
 
+    // `Int(Double)` traps on NaN, infinity and out-of-range values; those map to 0 or `Int.max` instead
+    private static func roundedCount(_ value: Double) -> Int {
+        let rounded = value.rounded()
+        guard let count = Int(exactly: rounded) else {
+            return rounded > 0 ? Int.max : 0
+        }
+        return count
+    }
+
     override func checkTimeout() {
         guard !blockHashes.isEmpty else {
             delegate?.handle(completedTask: self)
@@ -91,9 +100,9 @@ class GetMerkleBlocksTask: PeerTask {
             return
         }
 
-        let minMerkleBlocksCount = Int((minMerkleBlocksCount * totalWaitingTime).rounded())
-        let minTransactionsCount = Int((minTransactionsCount * totalWaitingTime).rounded())
-        let minTransactionsSize = Int((minTransactionsSize * totalWaitingTime).rounded())
+        let minMerkleBlocksCount = Self.roundedCount(minMerkleBlocksCount * totalWaitingTime)
+        let minTransactionsCount = Self.roundedCount(minTransactionsCount * totalWaitingTime)
+        let minTransactionsSize = Self.roundedCount(minTransactionsSize * totalWaitingTime)
 
         if merkleBlocksCount < minMerkleBlocksCount, transactionsCount < minTransactionsCount, transactionsSize < minTransactionsSize {
             warningsCount += 1

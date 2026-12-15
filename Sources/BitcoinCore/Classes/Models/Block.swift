@@ -59,7 +59,7 @@ public class Block: Record {
         nonce = row[Columns.nonce]
         headerHash = row[Columns.headerHash]
         height = row[Columns.height]
-        stale = row[Columns.stale]
+        stale = (row[Columns.stale] as Bool?) ?? false
         hasTransactions = row[Columns.hasTransactions]
         partial = row[Columns.partial]
 

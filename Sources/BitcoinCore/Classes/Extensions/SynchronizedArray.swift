@@ -144,6 +144,7 @@ public extension SynchronizedArray {
     ///   - index: The position at which to insert the new element.
     func insert(_ element: Element, at index: Int) {
         queue.async(flags: .barrier) {
+            guard self.array.startIndex ... self.array.endIndex ~= index else { return }
             self.array.insert(element, at: index)
         }
     }
@@ -152,9 +153,11 @@ public extension SynchronizedArray {
     ///
     /// - Parameters:
     ///   - index: The position of the element to remove.
-    ///   - completion: The handler with the removed element.
+    ///   - completion: The handler with the removed element. Called only when an element was removed:
+    ///     an index outside the array removes nothing and the handler is not called.
     func remove(at index: Int, completion: ((Element) -> Void)? = nil) {
         queue.async(flags: .barrier) {
+            guard self.array.indices ~= index else { return }
             let element = self.array.remove(at: index)
 
             DispatchQueue.main.async {
@@ -214,6 +217,7 @@ public extension SynchronizedArray {
             guard let newValue else { return }
 
             queue.async(flags: .barrier) {
+                guard self.array.indices ~= index else { return }
                 self.array[index] = newValue
             }
         }

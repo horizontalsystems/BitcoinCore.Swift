@@ -4,6 +4,11 @@ import HsToolKit
 import ObjectMapper
 
 public class BlockchairApi {
+    public enum ResponseError: Error {
+        case invalidBlockHash
+        case invalidBlockHeight
+    }
+
     private let baseUrl = "https://api.blocksdecoded.com/v1/blockchair"
     private let chainId: String
     private let limit = 10000
@@ -116,7 +121,19 @@ public class BlockchairApi {
         let url = "\(baseUrl)/\(chainId)/stats"
         let response: BlockchairStatsReponse = try await networkManager.fetch(url: url, method: .get, parameters: parameters)
 
-        return ApiBlockHeaderItem(hash: response.data.bestBlockHash.hs.reversedHexData!, height: response.data.bestBlockHeight, timestamp: response.data.bestBlockTime)
+        return try Self.blockHeaderItem(hash: response.data.bestBlockHash, height: response.data.bestBlockHeight, timestamp: response.data.bestBlockTime)
+    }
+
+    static func blockHeaderItem(hash: String, height: Int, timestamp: Int) throws -> ApiBlockHeaderItem {
+        guard let hashData = hash.hs.reversedHexData, hashData.count == 32 else {
+            throw ResponseError.invalidBlockHash
+        }
+
+        guard (0 ... Int(Int32.max)).contains(height) else {
+            throw ResponseError.invalidBlockHeight
+        }
+
+        return ApiBlockHeaderItem(hash: hashData, height: height, timestamp: timestamp)
     }
 
     func blockHashes(heights: [Int]) async throws -> [Int: String] {

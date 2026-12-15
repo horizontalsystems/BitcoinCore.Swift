@@ -32,13 +32,13 @@ class BlockSyncer {
 
     var localDownloadedBestBlockHeight: Int32 {
         let height = storage.lastBlock?.height
-        return Int32(height ?? 0)
+        return Int32(clamping: height ?? 0)
     }
 
     var localKnownBestBlockHeight: Int32 {
         let blockchainHashes = storage.blockchainBlockHashes
         let existingHashesCount = storage.blocksCount(headerHashes: blockchainHashes.map(\.headerHash))
-        return localDownloadedBestBlockHeight + Int32(blockchainHashes.count - existingHashesCount)
+        return Int32(clamping: Int(localDownloadedBestBlockHeight) + blockchainHashes.count - existingHashesCount)
     }
 
     // We need to clear block hashes when sync peer is disconnected
@@ -157,7 +157,7 @@ extension BlockSyncer: IBlockSyncer {
         if merkleBlock.height != nil {
             listener?.blockForceAdded()
         } else {
-            listener?.currentBestBlockHeightUpdated(height: Int32(block.height), maxBlockHeight: maxBlockHeight)
+            listener?.currentBestBlockHeightUpdated(height: Int32(clamping: block.height), maxBlockHeight: maxBlockHeight)
         }
     }
 }

@@ -17,7 +17,15 @@ class ReadOnlyWallet {
 
 extension ReadOnlyWallet: IHDWallet {
     func publicKey(account: Int, index: Int, external: Bool) throws -> PublicKey {
-        try publicKeys(account: account, indices: UInt32(index) ..< UInt32(index + 1), external: external).first!
+        guard let lowerBound = UInt32(exactly: index), lowerBound < UInt32.max else {
+            throw ReadOnlyWalletError.publicKeysDerivationFailed
+        }
+
+        guard let publicKey = try publicKeys(account: account, indices: lowerBound ..< lowerBound + 1, external: external).first else {
+            throw ReadOnlyWalletError.publicKeysDerivationFailed
+        }
+
+        return publicKey
     }
 
     func publicKeys(account: Int, indices: Range<UInt32>, external: Bool) throws -> [PublicKey] {

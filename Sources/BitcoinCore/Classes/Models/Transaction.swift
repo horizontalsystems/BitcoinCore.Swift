@@ -4,6 +4,13 @@ import HsCryptoKit
 
 public enum TransactionStatus: Int, DatabaseValueConvertible, Codable { case new, relayed, invalid }
 
+extension TransactionStatus {
+    /// Decodes the `status` column without trapping on NULL or an unknown raw value; both fall back to `.new`.
+    static func decoded(row: Row) -> TransactionStatus {
+        (row[Transaction.Columns.status] as Int?).flatMap { TransactionStatus(rawValue: $0) } ?? .new
+    }
+}
+
 public class Transaction: Record {
     public var uid: String
     public var dataHash: Data
@@ -64,12 +71,12 @@ public class Transaction: Record {
         timestamp = row[Columns.timestamp]
         order = row[Columns.order]
         blockHash = row[Columns.blockHash]
-        isMine = row[Columns.isMine]
-        isOutgoing = row[Columns.isOutgoing]
-        status = row[Columns.status]
-        segWit = row[Columns.segWit]
+        isMine = (row[Columns.isMine] as Bool?) ?? false
+        isOutgoing = (row[Columns.isOutgoing] as Bool?) ?? false
+        status = TransactionStatus.decoded(row: row)
+        segWit = (row[Columns.segWit] as Bool?) ?? false
         conflictingTxHash = row[Columns.conflictingTxHash]
-        transactionInfoJson = row[Columns.transactionInfoJson]
+        transactionInfoJson = (row[Columns.transactionInfoJson] as Data?) ?? Data()
         rawTransaction = row[Columns.rawTransaction]
 
         try super.init(row: row)

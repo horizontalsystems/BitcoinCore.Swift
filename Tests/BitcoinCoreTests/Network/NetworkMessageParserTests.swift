@@ -143,7 +143,7 @@ final class NetworkMessageParserTests: XCTestCase {
     }
 
     func testPayloadLargerThanMaximumThrows() {
-        let length = UInt32(NetworkMessage.maxPayloadSize + 1)
+        let length = UInt32(TestData.maxPayloadSize + 1)
         let header = TestData.frame(command: "tx", payload: Data(), length: length)
         XCTAssertEqual(header.count, NetworkMessage.minimumLength)
 

@@ -31,6 +31,10 @@ extension BlockMedianTimeHelper: IBlockMedianTimeHelper {
             return nil
         }
 
+        guard !median.isEmpty else {
+            return nil
+        }
+
         return median[median.count / 2]
     }
 }

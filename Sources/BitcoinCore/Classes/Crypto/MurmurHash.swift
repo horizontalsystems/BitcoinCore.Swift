@@ -17,6 +17,8 @@ enum MurmurHash {
         let c1: UInt32 = 0xCC9E_2D51
         let c2: UInt32 = 0x1B87_3593
 
+        // Rebase a possible slice so the zero-based subscripts below are valid
+        let bytes = Data(bytes)
         let byteCount = bytes.count
 
         var h1 = seed

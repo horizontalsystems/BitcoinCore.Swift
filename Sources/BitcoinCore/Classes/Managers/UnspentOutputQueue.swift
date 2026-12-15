@@ -78,7 +78,7 @@ class UnspentOutputQueue {
         guard !selectedOutputs.isEmpty else {
             throw BitcoinCoreErrors.SendValueErrors.emptyOutputs
         }
-        guard let value = params.sendParams.value, let feeRate = params.sendParams.feeRate else {
+        guard let value = params.sendParams.value, let feeRate = params.sendParams.feeRate, feeRate >= 0 else {
             throw BitcoinCoreErrors.TransactionSendError.invalidParameters
         }
 

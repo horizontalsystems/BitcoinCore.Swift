@@ -68,6 +68,9 @@ public class SegWitBech32 {
 
     /// Encode segwit address
     public static func encode(hrp: String, version: UInt8, program: Data, encoding: Bech32.Encoding) throws -> String {
+        guard version <= 16 else {
+            throw CoderError.segwitVersionNotSupported(version)
+        }
         var enc = Data([version])
         try enc.append(convertBits(from: 8, to: 5, pad: true, idata: program))
         let result = bech32.encode(hrp, values: enc, encoding: encoding)

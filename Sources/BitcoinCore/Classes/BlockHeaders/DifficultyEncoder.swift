@@ -18,6 +18,11 @@ public class DifficultyEncoder: IDifficultyEncoder {
     public init() {}
 
     public func compactFrom(hash: Data) -> Int {
+        // A hash shorter than 3 bytes can't be encoded; the maximum value fails every proof-of-work comparison
+        guard hash.count >= 3 else {
+            return Int.max
+        }
+
         var hashSize = hash.count - 1
         while hashSize >= 0, hash[hashSize] == 0 {
             hashSize -= 1

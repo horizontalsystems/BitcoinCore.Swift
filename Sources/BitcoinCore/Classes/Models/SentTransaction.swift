@@ -36,7 +36,8 @@ public class SentTransaction: Record {
         dataHash = row[Columns.dataHash]
         lastSendTime = row[Columns.lastSendTime]
         retriesCount = row[Columns.retriesCount]
-        sendSuccess = row[Columns.sendSuccess]
+        // NULL in rows written before the `addSendSuccessToSentTransaction` migration
+        sendSuccess = (row[Columns.sendSuccess] as Bool?) ?? false
 
         try super.init(row: row)
     }

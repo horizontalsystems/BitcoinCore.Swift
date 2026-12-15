@@ -489,6 +489,7 @@ protocol IDataProviderDelegate: AnyObject {
 
 public protocol INetwork: AnyObject {
     var maxBlockSize: UInt32 { get }
+    var maxPayloadSize: Int { get }
     var protocolVersion: Int32 { get }
     var bundleName: String { get }
     var pubKeyHash: UInt8 { get }

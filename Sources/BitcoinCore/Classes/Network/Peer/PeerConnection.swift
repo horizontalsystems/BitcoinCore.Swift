@@ -25,7 +25,7 @@ class PeerConnection: NSObject {
     private let interval = TimeAmount.seconds(1)
 
     var logName: String {
-        let index = abs(host.hash) % WordList.english.count
+        let index = Int(host.hash.magnitude % UInt(WordList.english.count))
         return "[\(WordList.english[index])]".uppercased()
     }
 
@@ -64,6 +64,12 @@ class PeerConnection: NSObject {
     }
 
     private func onConnected(channel: Channel) {
+        // `disconnect` was called while connecting: release the socket instead of keeping a channel nobody owns
+        guard !waitingForDisconnect else {
+            channel.close(promise: nil)
+            return
+        }
+
         self.channel = channel
 
         channel.eventLoop.scheduleRepeatedTask(initialDelay: .zero, delay: interval, notifying: nil) { [weak self] task in
@@ -86,7 +92,11 @@ extension PeerConnection: IPeerConnection {
         let connectFuture = bootstrap.connect(host: host, port: port)
 
         connectFuture.whenSuccess { [weak self] channel in
-            self?.onConnected(channel: channel)
+            guard let self else {
+                channel.close(promise: nil)
+                return
+            }
+            self.onConnected(channel: channel)
         }
 
         connectFuture.whenFailure { [weak self] error in
@@ -99,8 +109,12 @@ extension PeerConnection: IPeerConnection {
             return
         }
 
-        channel = nil
+        // Set before closing: on the event loop `close` runs inline and `channelInactive` calls back into `onChannelInactive`,
+        // which must see the flag and not disconnect a second time
         waitingForDisconnect = true
+        let channel = channel
+        self.channel = nil
+        channel?.close(promise: nil)
         delegate?.connectionDidDisconnect(withError: error)
     }
 
@@ -134,10 +148,17 @@ extension PeerConnection: PeerMessageHandlerDelegate {
     }
 
     func onChannelRead() {
+        guard !waitingForDisconnect else {
+            return
+        }
         delegate?.connectionAlive()
     }
 
     func onMessageReceived(message: IMessage) {
+        // Messages still buffered in the handler are dropped once the peer is disconnected
+        guard !waitingForDisconnect else {
+            return
+        }
         log("<- \(type(of: message)): \(message.description)")
         delegate?.connection(didReceiveMessage: message)
     }

@@ -25,6 +25,11 @@ public class InvalidTransaction: Transaction {
 
     required init(row: Row) throws {
         try super.init(row: row)
+
+        // Rows from old versions can hold a NULL or unknown status; a row of this table is invalid by definition
+        if (row[Transaction.Columns.status] as Int?).flatMap(TransactionStatus.init(rawValue:)) == nil {
+            status = .invalid
+        }
     }
 
     override open class var databaseTableName: String {

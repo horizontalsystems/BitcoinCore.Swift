@@ -697,13 +697,13 @@ extension GrdbStorage: IStorage {
 
     public func blocks(heightGreaterThanOrEqualTo height: Int, stale: Bool) -> [Block] {
         try! dbPool.read { db in
-            try Block.filter(Block.Columns.stale == stale).filter(Block.Columns.height >= height).fetchAll(db)
+            try Block.filter((Block.Columns.stale ?? false) == stale).filter(Block.Columns.height >= height).fetchAll(db)
         }
     }
 
     public func blocks(stale: Bool) -> [Block] {
         try! dbPool.read { db in
-            try Block.filter(Block.Columns.stale == stale).fetchAll(db)
+            try Block.filter((Block.Columns.stale ?? false) == stale).fetchAll(db)
         }
     }
 
@@ -728,7 +728,7 @@ extension GrdbStorage: IStorage {
     public func block(stale: Bool, sortedHeight: String) -> Block? {
         try! dbPool.read { db in
             let order = sortedHeight == "ASC" ? Block.Columns.height.asc : Block.Columns.height.desc
-            return try Block.filter(Block.Columns.stale == stale).order(order).fetchOne(db)
+            return try Block.filter((Block.Columns.stale ?? false) == stale).order(order).fetchOne(db)
         }
     }
 
@@ -815,6 +815,21 @@ extension GrdbStorage: IStorage {
         }
     }
 
+    /// Rows of `invalid_transactions` and `transactions` with the same column list on both sides. A NULL or unknown `status`
+    /// in `invalid_transactions` (rows from old versions) is read as `.invalid`, so such a row is never taken for a pending one.
+    private static var validOrInvalidTransactionsUnion: String {
+        let knownStatuses = [TransactionStatus.new, .relayed, .invalid].map { "\($0.rawValue)" }.joined(separator: ", ")
+        let columns = Transaction.Columns.allCases.map { "\"\($0.rawValue)\"" }
+        let invalidColumns = Transaction.Columns.allCases.map { column in
+            column == .status
+                ? "CASE WHEN \"\(column.rawValue)\" IN (\(knownStatuses)) THEN \"\(column.rawValue)\" ELSE \(TransactionStatus.invalid.rawValue) END AS \"\(column.rawValue)\""
+                : "\"\(column.rawValue)\""
+        }
+
+        return "SELECT \(invalidColumns.joined(separator: ", ")) FROM \(InvalidTransaction.databaseTableName)"
+            + " UNION ALL SELECT \(columns.joined(separator: ", ")) FROM \(Transaction.databaseTableName)"
+    }
+
     public func validOrInvalidTransaction(byUid uid: String) -> Transaction? {
         try! dbPool.read { db in
             let transactionC = Transaction.Columns.allCases.count
@@ -825,7 +840,7 @@ extension GrdbStorage: IStorage {
 
             let sql = """
             SELECT transactions.* 
-            FROM (SELECT * FROM invalid_transactions UNION ALL SELECT transactions.* FROM transactions) AS transactions
+            FROM (\(Self.validOrInvalidTransactionsUnion)) AS transactions
             WHERE transactions.uid = ? 
             """
 
@@ -1067,7 +1082,7 @@ extension GrdbStorage: IStorage {
 
             var sql = """
             SELECT transactions.*, blocks.height as blockHeight
-            FROM (SELECT * FROM invalid_transactions UNION ALL SELECT transactions.* FROM transactions) AS transactions
+            FROM (\(Self.validOrInvalidTransactionsUnion)) AS transactions
             LEFT JOIN blocks ON transactions.blockHash = blocks.headerHash
             LEFT JOIN transaction_metadata ON transactions.dataHash = transaction_metadata.transactionHash
             """
@@ -1096,7 +1111,7 @@ extension GrdbStorage: IStorage {
             let rows = try Row.fetchCursor(db, sql: sql, adapter: adapter)
 
             while let row = try rows.next() {
-                let status: TransactionStatus = row[Transaction.Columns.status]
+                let status = TransactionStatus.decoded(row: row)
                 let transaction: Transaction
 
                 if status == .invalid {

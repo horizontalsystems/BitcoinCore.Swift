@@ -81,13 +81,14 @@ class PeerGroup {
             if let existing = self.eventLoopGroup {
                 _eventLoopGroup = existing
             } else {
-                _eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: self.peerCountToHold)
+                _eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: max(1, self.peerCountToHold))
                 self.eventLoopGroup = _eventLoopGroup
             }
 
             var peersToConnect = [IPeer]()
+            let totalPeersCount = self.peerManager.totalPeersCount
 
-            for _ in self.peerManager.totalPeersCount ..< self.peerCountToHold {
+            for _ in totalPeersCount ..< max(totalPeersCount, self.peerCountToHold) {
                 if let host = self.peerAddressManager.ip {
                     let peer = self.factory.peer(withHost: host, eventLoopGroup: _eventLoopGroup, logger: self.logger)
                     peer.delegate = self

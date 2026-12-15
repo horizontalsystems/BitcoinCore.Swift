@@ -212,7 +212,7 @@ public class BitcoinCoreBuilder {
             throw BuildError.notSupported
         }
 
-        let networkMessageParser = NetworkMessageParser(magic: network.magic)
+        let networkMessageParser = NetworkMessageParser(magic: network.magic, maxPayloadSize: network.maxPayloadSize)
         let networkMessageSerializer = NetworkMessageSerializer(magic: network.magic)
 
         let doubleShaHasher = DoubleShaHasher()

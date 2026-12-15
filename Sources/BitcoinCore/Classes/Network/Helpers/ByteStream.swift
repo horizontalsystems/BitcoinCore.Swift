@@ -36,14 +36,13 @@ public class ByteStream {
         }
     }
 
-    /// Reads `MemoryLayout<T>.size` raw bytes as `T` (same decoding as before; host byte order is little-endian on all
-    /// supported platforms). The generic signature is deliberately left unconstrained as on master.
+    /// Reads `MemoryLayout<T>.size` raw bytes as `T` (host byte order is little-endian on all supported platforms).
+    /// The load is unaligned, so it is valid at any offset. The generic signature is deliberately left unconstrained as on master.
     public func read<T>(_ type: T.Type) throws -> T {
         let size = MemoryLayout<T>.size
         try ensureAvailable(size)
 
-        let start = data.startIndex + offset
-        let value = data[start ..< (start + size)].hs.to(type: type)
+        let value = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: type) }
         offset += size
         return value
     }

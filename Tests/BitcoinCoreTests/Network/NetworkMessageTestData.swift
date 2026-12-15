@@ -6,6 +6,7 @@ import Foundation
 /// tests do not depend on the serializers under test.
 enum NetworkMessageTestData {
     static let magic: UInt32 = 0xF9BE_B4D9
+    static let maxPayloadSize = 4_000_000
 
     static func le<T: FixedWidthInteger>(_ value: T) -> Data {
         withUnsafeBytes(of: value.littleEndian) { Data($0) }
@@ -33,7 +34,7 @@ enum NetworkMessageTestData {
     }
 
     static func parser() -> NetworkMessageParser {
-        let parser = NetworkMessageParser(magic: magic)
+        let parser = NetworkMessageParser(magic: magic, maxPayloadSize: maxPayloadSize)
         parser.add(parser: AddressMessageParser())
         parser.add(parser: GetDataMessageParser())
         parser.add(parser: InventoryMessageParser())

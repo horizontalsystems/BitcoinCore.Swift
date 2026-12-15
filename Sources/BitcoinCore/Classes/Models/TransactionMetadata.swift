@@ -47,7 +47,8 @@ public class TransactionMetadata: Record {
     required init(row: Row) throws {
         transactionHash = row[Columns.transactionHash]
         amount = row[Columns.amount]
-        type = row[Columns.type]
+        // The column defaults to 0, which is not a valid case
+        type = (row[Columns.type] as Int?).flatMap { TransactionType(rawValue: $0) } ?? .incoming
         fee = row[Columns.fee]
 
         try super.init(row: row)

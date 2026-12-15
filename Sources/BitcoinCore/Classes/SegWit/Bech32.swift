@@ -86,6 +86,7 @@ public class Bech32 {
         var ret = hrpBytes
         ret.append("1".data(using: .utf8)!)
         for i in combined {
+            guard Int(i) < encCharset.count else { return "" }
             ret.append(encCharset[Int(i)])
         }
         return String(data: ret, encoding: .utf8) ?? ""

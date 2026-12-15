@@ -49,7 +49,8 @@ public enum OpCode {
         guard value != 0 else {
             return Data([0])
         }
-        guard value <= 16 else {
+        // -1 is OP_1NEGATE (0x4f); anything outside -1 ... 16 has no small-integer opcode
+        guard value >= -1, value <= 16 else {
             return Data()
         }
         return Data([UInt8(value + 0x50)])

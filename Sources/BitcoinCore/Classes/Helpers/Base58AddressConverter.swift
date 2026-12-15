@@ -36,7 +36,7 @@ public class Base58AddressConverter: IAddressConverter {
         default: throw BitcoinCoreErrors.AddressConversion.wrongAddressPrefix
         }
 
-        let keyHash = hex.dropFirst().dropLast(4)
+        let keyHash = Data(hex.dropFirst().dropLast(4))
         return LegacyAddress(type: type, payload: keyHash, base58: address)
     }
 

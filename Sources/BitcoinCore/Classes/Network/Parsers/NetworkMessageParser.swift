@@ -4,10 +4,12 @@ import HsExtensions
 
 class NetworkMessageParser: INetworkMessageParser {
     private let magic: UInt32
+    private let maxPayloadSize: Int
     private var messageParsers = [String: IMessageParser]()
 
-    init(magic: UInt32) {
+    init(magic: UInt32, maxPayloadSize: Int) {
         self.magic = magic
+        self.maxPayloadSize = maxPayloadSize
     }
 
     func add(parser: IMessageParser) {
@@ -29,7 +31,7 @@ class NetworkMessageParser: INetworkMessageParser {
         let length = try byteStream.read(UInt32.self)
         let checksum = try byteStream.read(Data.self, count: 4)
 
-        guard length <= NetworkMessage.maxPayloadSize else {
+        guard length <= maxPayloadSize else {
             throw BitcoinCoreErrors.NetworkMessageParsing.payloadTooLarge(Int(length))
         }
 

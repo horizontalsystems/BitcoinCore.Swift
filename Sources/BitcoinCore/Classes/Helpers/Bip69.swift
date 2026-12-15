@@ -27,13 +27,8 @@ enum Bip69 {
             return data.count < data2.count
         }
 
-        let count = data.count
-        for index in 0 ..< count {
-            if data[index] == data2[index] {
-                continue
-            } else {
-                return data[index] < data2[index]
-            }
+        for (byte, byte2) in zip(data, data2) where byte != byte2 {
+            return byte < byte2
         }
         return false
     }

@@ -3,6 +3,10 @@ import HsToolKit
 import ObjectMapper
 
 public class InsightApi {
+    public enum InsightApiError: Error {
+        case invalidPagination
+    }
+
     private static let paginationLimit = 50
     private static let addressesLimit = 99
 
@@ -47,21 +51,41 @@ extension InsightApi: IApiTransactionProvider {
         }
     }
 
-    private func getTransactionsRecursive(addresses: String, from: Int = 0, transactions: [InsightTransactionItem] = []) async throws -> [InsightTransactionItem] {
+    private func getTransactionsRecursive(addresses: String, from: Int = 0, page: Int = 0, maxPages: Int? = nil, transactions: [InsightTransactionItem] = []) async throws -> [InsightTransactionItem] {
         let result = try await getTransactions(addresses: addresses, from: from)
+
+        // Every page must advance `to` by at least one item (see the stop below), so a valid sync never needs more pages
+        // than the total reported by the first page, whatever page size the server uses. The ceiling is fixed by the
+        // first response, so later responses can't raise it.
+        let maxPages = maxPages ?? Self.pagesCeiling(totalItems: result.totalItems)
+        guard page <= maxPages else {
+            throw InsightApiError.invalidPagination
+        }
+
         let resultTransactions = transactions + result.transactionItems.map { $0 as InsightTransactionItem }
 
-        if result.totalItems <= result.to {
+        // Stop when the server reports no further progress, so a malformed `to` cannot cause endless recursion
+        if result.totalItems <= result.to || result.to <= from {
             return resultTransactions
         } else {
-            return try await getTransactionsRecursive(addresses: addresses, from: result.to, transactions: resultTransactions)
+            return try await getTransactionsRecursive(addresses: addresses, from: result.to, page: page + 1, maxPages: maxPages, transactions: resultTransactions)
         }
     }
 
+    private static func pagesCeiling(totalItems: Int) -> Int {
+        let (ceiling, overflow) = max(0, totalItems).addingReportingOverflow(paginationLimit)
+        return overflow ? Int.max : ceiling
+    }
+
     private func getTransactions(addresses: String, from: Int = 0) async throws -> InsightResponseItem {
+        let (to, overflow) = from.addingReportingOverflow(InsightApi.paginationLimit)
+        guard !overflow else {
+            throw InsightApiError.invalidPagination
+        }
+
         let parameters: Parameters = [
             "from": from,
-            "to": from + InsightApi.paginationLimit,
+            "to": to,
         ]
         let path = "/addrs/\(addresses)/txs"
 
