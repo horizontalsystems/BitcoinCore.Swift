@@ -155,6 +155,19 @@ final class NetworkMessageParserTests: XCTestCase {
         }
     }
 
+    func testNetworkMaximumAboveCeilingIsClamped() {
+        let parser = NetworkMessageParser(magic: TestData.magic, maxPayloadSize: Int.max)
+        let length = UInt32(NetworkMessageParser.payloadSizeCeiling + 1)
+        let header = TestData.frame(command: "tx", payload: Data(), length: length)
+
+        XCTAssertThrowsError(try parser.parse(data: header)) { error in
+            guard case let BitcoinCoreErrors.NetworkMessageParsing.payloadTooLarge(size) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertEqual(size, Int(length))
+        }
+    }
+
     func testPartialMessageReturnsNil() throws {
         let message = TestData.frame(command: "version", payload: TestData.version)
         let parser = TestData.parser()

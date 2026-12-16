@@ -20,18 +20,35 @@ class SyncManager {
     private var foundTransactionsCount: Int = 0
     private var forceAddedBlocksTotal: Int = 0
     private var _syncState: BitcoinCore.KitState = .notSynced(error: BitcoinCore.StateError.notStarted)
+    // `_syncState`'s comparison key, kept beside it so no error is formatted under the lock
+    private var _syncStateKey = SyncManager.comparisonKey(.notSynced(error: BitcoinCore.StateError.notStarted))
 
     var syncState: BitcoinCore.KitState {
         lock.locked { _syncState }
     }
 
+    /// Equal keys exactly when `KitState.==` holds: errors compare by their description.
+    private static func comparisonKey(_ state: BitcoinCore.KitState) -> String {
+        switch state {
+        case .synced: return "synced"
+        case let .apiSyncing(transactions): return "apiSyncing-\(transactions)"
+        case .syncingStarted: return "syncingStarted"
+        case let .syncing(all, downloaded): return "syncing-\(all)-\(downloaded)"
+        case let .notSynced(error): return "notSynced-\(error)"
+        }
+    }
+
     private func set(syncState newState: BitcoinCore.KitState) {
+        // formatted outside the lock: an error's description can be arbitrary code
+        let newKey = Self.comparisonKey(newState)
+
         let changed = lock.locked { () -> Bool in
-            guard !(_syncState == newState) else {
+            guard _syncStateKey != newKey else {
                 return false
             }
 
             _syncState = newState
+            _syncStateKey = newKey
             return true
         }
 

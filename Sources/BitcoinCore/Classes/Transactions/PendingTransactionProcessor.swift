@@ -56,67 +56,74 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
         var updated = [Transaction]()
         var inserted = [Transaction]()
 
-        try queue.sync {
-            for (index, transaction) in transactions.inTopologicalOrder().enumerated() {
-                if notMineTransactions.contains(transaction.header.dataHash) {
-                    // already processed this transaction with same state
-                    continue
-                }
+        // A throw on a later transaction must not drop what is already stored: remember it, stop, and still report the rest
+        var processingError: Error?
 
-                let invalidTransaction = try storage.invalidTransaction(byHash: transaction.header.dataHash)
-                if invalidTransaction != nil {
-                    // if some peer send us transaction after it's invalidated, we must ignore it
-                    continue
-                }
-
-                if let existingTransaction = try storage.transaction(byHash: transaction.header.dataHash) {
-                    try resolveConflicts(transaction: transaction, updated: &updated)
-
-                    if existingTransaction.status == .relayed {
-                        // if comes again from memPool we don't need to update it
+        queue.sync {
+            do {
+                for (index, transaction) in transactions.inTopologicalOrder().enumerated() {
+                    if notMineTransactions.contains(transaction.header.dataHash) {
+                        // already processed this transaction with same state
                         continue
                     }
 
-                    relay(transaction: existingTransaction, order: index)
-
-                    try storage.update(transaction: existingTransaction)
-                    updated.append(existingTransaction)
-
-                    continue
-                }
-
-                relay(transaction: transaction.header, order: index)
-                try extractor.extract(transaction: transaction)
-                transactionListener?.onReceive(transaction: transaction)
-
-                guard transaction.header.isMine else {
-                    notMineTransactions.insert(transaction.header.dataHash)
-
-                    for tx in try conflictsResolver.incomingPendingTransactionsConflicting(with: transaction) {
-                        // Former incoming transaction is conflicting with current transaction
-                        tx.conflictingTxHash = transaction.header.dataHash
-                        try storage.update(transaction: tx)
-                        updated.append(tx)
+                    let invalidTransaction = try storage.invalidTransaction(byHash: transaction.header.dataHash)
+                    if invalidTransaction != nil {
+                        // if some peer send us transaction after it's invalidated, we must ignore it
+                        continue
                     }
 
-                    continue
-                }
+                    if let existingTransaction = try storage.transaction(byHash: transaction.header.dataHash) {
+                        try resolveConflicts(transaction: transaction, updated: &updated)
 
-                try resolveConflicts(transaction: transaction, updated: &updated)
-                if ignoreIncoming, transaction.metaData.type == .incoming {
-                    continue
-                }
+                        if existingTransaction.status == .relayed {
+                            // if comes again from memPool we don't need to update it
+                            continue
+                        }
 
-                try storage.add(transaction: transaction)
-                inserted.append(transaction.header)
+                        relay(transaction: existingTransaction, order: index)
 
-                let needToCheckDoubleSpend = !transaction.header.isOutgoing
-                if !skipCheckBloomFilter {
-                    needToUpdateBloomFilter = needToUpdateBloomFilter ||
-                        needToCheckDoubleSpend ||
-                        gapShiftsOrUnknown() ||
-                        irregularOutputFinder.hasIrregularOutput(outputs: transaction.outputs)
+                        try storage.update(transaction: existingTransaction)
+                        updated.append(existingTransaction)
+
+                        continue
+                    }
+
+                    relay(transaction: transaction.header, order: index)
+                    try extractor.extract(transaction: transaction)
+                    transactionListener?.onReceive(transaction: transaction)
+
+                    guard transaction.header.isMine else {
+                        notMineTransactions.insert(transaction.header.dataHash)
+
+                        for tx in try conflictsResolver.incomingPendingTransactionsConflicting(with: transaction) {
+                            // Former incoming transaction is conflicting with current transaction
+                            tx.conflictingTxHash = transaction.header.dataHash
+                            try storage.update(transaction: tx)
+                            updated.append(tx)
+                        }
+
+                        continue
+                    }
+
+                    try resolveConflicts(transaction: transaction, updated: &updated)
+                    if ignoreIncoming, transaction.metaData.type == .incoming {
+                        continue
+                    }
+
+                    try storage.add(transaction: transaction)
+                    inserted.append(transaction.header)
+
+                    let needToCheckDoubleSpend = !transaction.header.isOutgoing
+                    if !skipCheckBloomFilter {
+                        needToUpdateBloomFilter = needToUpdateBloomFilter ||
+                            needToCheckDoubleSpend ||
+                            gapShiftsOrUnknown() ||
+                            irregularOutputFinder.hasIrregularOutput(outputs: transaction.outputs)
+                    }
                 }
+            } catch {
+                processingError = error
             }
         }
 
@@ -125,7 +132,16 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
         }
 
         if needToUpdateBloomFilter {
+            // the expired filter is what the caller must act on; the error is only logged
+            if let processingError {
+                logger.storageError(processingError, context: ["PendingTransactionProcessor", "processReceived"])
+            }
+
             throw BloomFilterManager.BloomFilterExpired()
+        }
+
+        if let processingError {
+            throw processingError
         }
     }
 

@@ -11,7 +11,7 @@ class BloomFilterManager {
     private var lastStartedGeneration = 0
     private var storedGeneration = 0
 
-    // Delivers `bloomFilterUpdated` in order; each block sends the filter stored when it runs, so the last one delivered is the newest
+    // Delivers `bloomFilterUpdated` in order (synchronously); each block sends the filter stored when it runs, so the last one delivered is the newest
     private let deliveryQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.bloom-filter-manager", qos: .userInitiated)
     private let factory: IFactory
     weak var delegate: IBloomFilterManagerDelegate?
@@ -65,9 +65,11 @@ extension BloomFilterManager: IBloomFilterManager {
             return
         }
 
-        deliveryQueue.async { [weak self] in
+        // Synchronous, so the filterload is queued to the peers before regenerateBloomFilter() returns. No caller holds a lock
+        // or runs on deliveryQueue, and the delegate only sends to peers, so this cannot re-enter.
+        deliveryQueue.sync {
             // the filter stored now, which may be newer than the one this regeneration built
-            guard let self, let currentBloomFilter = bloomFilter else {
+            guard let currentBloomFilter = bloomFilter else {
                 return
             }
 

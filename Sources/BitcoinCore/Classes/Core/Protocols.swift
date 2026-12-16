@@ -58,6 +58,13 @@ protocol IApiSyncStateManager: AnyObject {
     func setRestored(_ value: Bool) throws
 }
 
+/// Where the API scan cutoff is kept, beside the restored flag. Internal, so `IStorage` stays as it is;
+/// `GrdbStorage` (and so every kit's storage) conforms.
+protocol IApiSyncCutoffStorage {
+    var apiSyncCutoffHeight: Int? { get throws }
+    func set(apiSyncCutoffHeight: Int) throws
+}
+
 public protocol IOutputStorage {
     func previousOutput(ofInput: Input) throws -> Output?
     func outputsWithPublicKeys() throws -> [OutputWithPublicKey]

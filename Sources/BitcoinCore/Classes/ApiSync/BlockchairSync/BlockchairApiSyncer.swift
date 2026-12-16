@@ -19,11 +19,12 @@ class BlockchairApiSyncer {
     private let publicKeyManager: IPublicKeyManager
     private let blockchain: Blockchain
     private let apiSyncStateManager: ApiSyncStateManager
+    private let logger: Logger?
 
     init(storage: IStorage, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter,
          transactionProvider: IApiTransactionProvider, lastBlockProvider: BlockchairLastBlockProvider,
          publicKeyManager: IPublicKeyManager, blockchain: Blockchain,
-         apiSyncStateManager: ApiSyncStateManager, logger _: Logger? = nil)
+         apiSyncStateManager: ApiSyncStateManager, logger: Logger? = nil)
     {
         self.storage = storage
         self.gapLimit = gapLimit
@@ -33,14 +34,20 @@ class BlockchairApiSyncer {
         self.publicKeyManager = publicKeyManager
         self.blockchain = blockchain
         self.apiSyncStateManager = apiSyncStateManager
+        self.logger = logger
     }
 
     private func scan(id: UUID) async throws {
         let allKeys = try storage.publicKeys()
-        try await fetchRecursive(id: id, keys: allKeys, allKeys: allKeys, stopHeight: storage.downloadedTransactionsBestBlockHeight)
+        // the cutoff of the last fully completed scan, so a retry rescans what a failed attempt may have missed
+        let stopHeight = try apiSyncStateManager.scanStopHeight()
+        // read once before the first batch: blocks stored while the scan runs must not move the next cutoff past them
+        let cutoffHeight = try storage.downloadedTransactionsBestBlockHeight
+        try await fetchRecursive(id: id, keys: allKeys, allKeys: allKeys, stopHeight: stopHeight)
         try Task.checkCancellation()
+        // the whole scan, every recursive batch, succeeded: only now does the cutoff advance
+        try apiSyncStateManager.setScanCompleted(cutoffHeight: cutoffHeight)
         try apiSyncStateManager.setRestored(true)
-        notifyIfCurrent(id: id) { $0.onSyncSuccess() }
     }
 
     private func fetchRecursive(id: UUID, keys: [PublicKey], allKeys: [PublicKey], stopHeight: Int) async throws {
@@ -116,6 +123,29 @@ class BlockchairApiSyncer {
         try blockchain.insertLastBlock(header: header, height: blockHeaderItem.height)
     }
 
+    private func run(id: UUID) async {
+        do {
+            try await scan(id: id)
+        } catch {
+            handle(id: id, error: error)
+            return
+        }
+
+        do {
+            try await syncLastBlock()
+        } catch {
+            // Not fatal after a successful scan: the tip is fetched again on the next sync. A replaced or terminated
+            // sync reports nothing (its cancellation, or `notifyIfCurrent` below)
+            if error is CancellationError || Task.isCancelled {
+                return
+            }
+
+            logger?.storageError(error, context: ["BlockchairApiSyncer", "syncLastBlock"])
+        }
+
+        notifyIfCurrent(id: id) { $0.onSyncSuccess() }
+    }
+
     private func handle(id: UUID, error: Error) {
         notifyIfCurrent(id: id) { $0.onSyncFailed(error: error) }
     }
@@ -147,13 +177,7 @@ extension BlockchairApiSyncer: IApiSyncer {
             syncId = id
             let previousTask = task
             task = Task { [weak self] in
-                do {
-                    try await self?.scan(id: id)
-                    try await self?.syncLastBlock()
-                } catch {
-                    self?.handle(id: id, error: error)
-                }
-
+                await self?.run(id: id)
                 self?.finishSync(id: id)
             }.erased()
 

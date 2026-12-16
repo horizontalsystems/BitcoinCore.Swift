@@ -270,12 +270,11 @@ open class GrdbStorage {
                 t.add(column: Block.Columns.partial.name, .boolean).notNull().defaults(to: false)
             }
 
-            let blockHashes = try BlockHash.fetchAll(db)
-            let hashes = blockHashes.map(\.headerHash)
-
-            for hashesChunk in hashes.chunked(into: GrdbStorage.maxQueryVariables) {
-                try Block.filter(hashesChunk.contains(Block.Columns.headerHash)).updateAll(db, Block.Columns.partial.set(to: true))
-            }
+            // one statement with no bound variables, so the number of block hashes does not matter
+            try db.execute(sql: """
+            UPDATE \(Block.databaseTableName) SET \(Block.Columns.partial.name) = 1
+            WHERE \(Block.Columns.headerHash.name) IN (SELECT \(BlockHash.Columns.headerHash.name) FROM \(BlockHash.databaseTableName))
+            """)
         }
 
         migrator.registerMigration("addConvertedForP2trToPublicKey") { db in
@@ -374,6 +373,13 @@ open class GrdbStorage {
                     blockHashPublicKey.publicKeyPath = newPublicKey.path
                     try blockHashPublicKey.insert(db)
                 }
+            }
+        }
+
+        migrator.registerMigration("addApiSyncCutoffHeightToBlockchainStates") { db in
+            // nullable: existing wallets have no cutoff yet and keep their previous scan behaviour
+            try db.alter(table: BlockchainState.databaseTableName) { t in
+                t.add(column: BlockchainState.Columns.apiSyncCutoffHeight.name, .integer)
             }
         }
 
@@ -1404,6 +1410,24 @@ extension GrdbStorage: IStorage {
     public func publicKey(byPath path: String) throws -> PublicKey? {
         try dbPool.read { db in
             try PublicKey.filter(PublicKey.Columns.path == path).fetchOne(db)
+        }
+    }
+}
+
+extension GrdbStorage: IApiSyncCutoffStorage {
+    var apiSyncCutoffHeight: Int? {
+        get throws {
+            try dbPool.read { db in
+                try BlockchainState.fetchOne(db)?.apiSyncCutoffHeight
+            }
+        }
+    }
+
+    func set(apiSyncCutoffHeight: Int) throws {
+        _ = try dbPool.write { db in
+            let state = try BlockchainState.fetchOne(db) ?? BlockchainState()
+            state.apiSyncCutoffHeight = apiSyncCutoffHeight
+            try state.insert(db)
         }
     }
 }

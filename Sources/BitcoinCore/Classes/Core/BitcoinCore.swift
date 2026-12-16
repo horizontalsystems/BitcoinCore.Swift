@@ -224,14 +224,10 @@ public extension BitcoinCore {
             throw CoreError.readOnlyCore
         }
 
-        let balance: Int
-        if params.unspentOutputs == nil, !params.utxoFilters.isEmpty {
-            balance = self.balance.spendable
-        } else {
-            let allSpendable = try unspentOutputSelector.allSpendable(filters: params.utxoFilters)
-            let outputs: [UnspentOutput] = params.unspentOutputs.map { $0.outputs(from: allSpendable) } ?? allSpendable
-            balance = try outputs.map(\.output.value).checkedSum()
-        }
+        // computed from the outputs the filters select, never from the cached balance (which ignores the filters and can be stale)
+        let allSpendable = try unspentOutputSelector.allSpendable(filters: params.utxoFilters)
+        let outputs: [UnspentOutput] = params.unspentOutputs.map { $0.outputs(from: allSpendable) } ?? allSpendable
+        let balance = try outputs.map(\.output.value).checkedSum()
 
         params.value = balance
         params.senderPay = false

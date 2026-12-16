@@ -169,18 +169,30 @@ extension BlockSyncer: IBlockSyncer {
     }
 
     func handle(merkleBlock: MerkleBlock, maxBlockHeight: Int32) throws {
-        var block: Block!
-
-        if let height = merkleBlock.height {
-            block = try blockchain.forceAdd(merkleBlock: merkleBlock, height: height)
-        } else {
-            block = try blockchain.connect(merkleBlock: merkleBlock)
-        }
+        let block: Block
 
         do {
-            try transactionProcessor.processReceived(transactions: merkleBlock.transactions, inBlock: block, skipCheckBloomFilter: state.iterationHasPartialBlocks)
-        } catch _ as BloomFilterManager.BloomFilterExpired {
-            state.iteration(hasPartialBlocks: true)
+            if let height = merkleBlock.height {
+                block = try blockchain.forceAdd(merkleBlock: merkleBlock, height: height)
+            } else {
+                block = try blockchain.connect(merkleBlock: merkleBlock)
+            }
+
+            do {
+                try transactionProcessor.processReceived(transactions: merkleBlock.transactions, inBlock: block, skipCheckBloomFilter: state.iterationHasPartialBlocks)
+            } catch _ as BloomFilterManager.BloomFilterExpired {
+                state.iteration(hasPartialBlocks: true)
+            }
+        } catch {
+            // The header may already be stored (it is inserted before its transactions are processed). Marked partial,
+            // it is deleted and downloaded again by prepareForDownload instead of being skipped. A no-op if it was not stored.
+            do {
+                try storage.setBlockPartial(hash: merkleBlock.headerHash)
+            } catch {
+                logger?.storageError(error, context: ["BlockSyncer", "handle(merkleBlock:)", "setBlockPartial"])
+            }
+
+            throw error
         }
 
         if state.iterationHasPartialBlocks {

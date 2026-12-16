@@ -64,12 +64,25 @@ extension InsightApi: IApiTransactionProvider {
 
         let resultTransactions = transactions + result.transactionItems.map { $0 as InsightTransactionItem }
 
-        // Stop when the server reports no further progress, so a malformed `to` cannot cause endless recursion
-        if result.totalItems <= result.to || result.to <= from {
+        guard let nextFrom = try Self.nextPageStart(totalItems: result.totalItems, from: from, to: result.to) else {
             return resultTransactions
-        } else {
-            return try await getTransactionsRecursive(addresses: addresses, from: result.to, page: page + 1, maxPages: maxPages, transactions: resultTransactions)
         }
+
+        return try await getTransactionsRecursive(addresses: addresses, from: nextFrom, page: page + 1, maxPages: maxPages, transactions: resultTransactions)
+    }
+
+    /// Where the next page starts, or nil when every item is fetched. A page that leaves items but does not advance
+    /// the cursor is malformed: it throws instead of returning a truncated list or recursing forever.
+    static func nextPageStart(totalItems: Int, from: Int, to: Int) throws -> Int? {
+        if totalItems <= to {
+            return nil
+        }
+
+        guard to > from else {
+            throw InsightApiError.invalidPagination
+        }
+
+        return to
     }
 
     private static func pagesCeiling(totalItems: Int) -> Int {

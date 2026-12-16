@@ -15,6 +15,12 @@ class DataProvider {
 
     private let balanceUpdateSubject = PassthroughSubject<Void, Never>()
 
+    private static let balanceRetryDelay: TimeInterval = 5
+    // Guards the retry state only; never held across a storage call
+    private let balanceRetryLock = NSLock()
+    private var pendingBalanceRetry: DispatchWorkItem?
+    private var balanceRetryFired = false
+
     public var balance: BalanceInfo {
         didSet {
             if !(oldValue == balance) {
@@ -45,11 +51,51 @@ class DataProvider {
     }
 
     private func updateBalance() {
+        let isRetry = balanceRetryLock.locked { () -> Bool in
+            let fired = balanceRetryFired
+            balanceRetryFired = false
+            return fired
+        }
+
         do {
             balance = try balanceProvider.balanceInfo
+
+            balanceRetryLock.locked {
+                pendingBalanceRetry?.cancel()
+                pendingBalanceRetry = nil
+            }
         } catch {
             // the previous balance stays until the next update succeeds
             logger?.storageError(error, context: ["DataProvider", "updateBalance"])
+
+            // one delayed retry per failure, not a loop: a failed retry waits for the next balance change
+            if !isRetry {
+                scheduleBalanceRetry()
+            }
+        }
+    }
+
+    private func scheduleBalanceRetry() {
+        balanceRetryLock.locked {
+            guard pendingBalanceRetry == nil else {
+                return
+            }
+
+            let retry = DispatchWorkItem { [weak self] in
+                guard let self else {
+                    return
+                }
+
+                balanceRetryLock.locked {
+                    self.pendingBalanceRetry = nil
+                    self.balanceRetryFired = true
+                }
+
+                balanceUpdateSubject.send()
+            }
+
+            pendingBalanceRetry = retry
+            DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + Self.balanceRetryDelay, execute: retry)
         }
     }
 

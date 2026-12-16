@@ -3,13 +3,16 @@ import HsCryptoKit
 import HsExtensions
 
 class NetworkMessageParser: INetworkMessageParser {
+    /// The hard cap on a message payload, whatever a network asks for
+    static let payloadSizeCeiling = 32 * 1024 * 1024
+
     private let magic: UInt32
     private let maxPayloadSize: Int
     private var messageParsers = [String: IMessageParser]()
 
     init(magic: UInt32, maxPayloadSize: Int) {
         self.magic = magic
-        self.maxPayloadSize = maxPayloadSize
+        self.maxPayloadSize = min(maxPayloadSize, Self.payloadSizeCeiling)
     }
 
     func add(parser: IMessageParser) {
