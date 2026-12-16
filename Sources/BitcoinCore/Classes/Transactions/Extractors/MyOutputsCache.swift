@@ -26,9 +26,9 @@ extension MyOutputsCache: IOutputsCache {
 }
 
 extension MyOutputsCache {
-    static func instance(storage: IOutputStorage) -> MyOutputsCache {
+    static func instance(storage: IOutputStorage) throws -> MyOutputsCache {
         let instance = MyOutputsCache()
-        let outputs = storage.outputsWithPublicKeys()
+        let outputs = try storage.outputsWithPublicKeys()
         instance.add(outputs: outputs.map(\.output))
 
         return instance

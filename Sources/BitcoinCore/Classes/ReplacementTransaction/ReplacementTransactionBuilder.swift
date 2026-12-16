@@ -1,4 +1,5 @@
 import Foundation
+import HsToolKit
 
 class ReplacementTransactionBuilder {
     private let storage: IStorage
@@ -9,11 +10,13 @@ class ReplacementTransactionBuilder {
     private let pluginManager: IPluginManager
     private let unspentOutputProvider: IUnspentOutputProvider
     private let conflictsResolver: TransactionConflictsResolver
+    private let logger: Logger?
 
     init(storage: IStorage, sizeCalculator: ITransactionSizeCalculator, dustCalculator: IDustCalculator, factory: IFactory,
          metadataExtractor: TransactionMetadataExtractor, pluginManager: IPluginManager, unspentOutputProvider: IUnspentOutputProvider,
-         transactionConflictsResolver: TransactionConflictsResolver)
+         transactionConflictsResolver: TransactionConflictsResolver, logger: Logger? = nil)
     {
+        self.logger = logger
         self.storage = storage
         self.sizeCalculator = sizeCalculator
         self.dustCalculator = dustCalculator
@@ -63,8 +66,8 @@ class ReplacementTransactionBuilder {
     private func unspentOutput(from inputWithPreviousOutput: InputWithPreviousOutput) throws -> UnspentOutput {
         guard let previousOutput = inputWithPreviousOutput.previousOutput,
               let path = inputWithPreviousOutput.previousOutput?.publicKeyPath,
-              let publicKey = storage.publicKey(byPath: path),
-              let transaction = storage.transaction(byHash: previousOutput.transactionHash)
+              let publicKey = try storage.publicKey(byPath: path),
+              let transaction = try storage.transaction(byHash: previousOutput.transactionHash)
         else {
             throw ReplacementTransactionBuildError.invalidTransaction
         }
@@ -121,7 +124,7 @@ class ReplacementTransactionBuilder {
             fixedOutputs.append(sortedOutputs.removeLast())
         }
 
-        let unusedUtxo = unspentOutputProvider.confirmedSpendableUtxo(filters: UtxoFilters()).sorted(by: { a, b in a.output.value < b.output.value })
+        let unusedUtxo = try unspentOutputProvider.confirmedSpendableUtxo(filters: UtxoFilters()).sorted(by: { a, b in a.output.value < b.output.value })
         var optimalReplacement: (inputs: [UnspentOutput], outputs: [Output], fee: Int)?
 
         var utxoCount = 0
@@ -164,7 +167,7 @@ class ReplacementTransactionBuilder {
     }
 
     private func cancelReplacement(originalFullInfo: FullTransactionForInfo, minFee: Int, originalFeeRate: Int, fixedUtxo: [Output], userAddress: Address, publicKey: PublicKey) throws -> MutableTransaction? {
-        let unusedUtxo = unspentOutputProvider
+        let unusedUtxo = try unspentOutputProvider
             .confirmedSpendableUtxo(filters: UtxoFilters())
             .sorted(by: { a, b in a.output.value < b.output.value })
         let originalInputsValue = try fixedUtxo.map(\.value).checkedSum()
@@ -212,7 +215,7 @@ class ReplacementTransactionBuilder {
 
     func replacementTransaction(transactionHash: String, minFee: Int, type: ReplacementType) throws -> (MutableTransaction, FullTransactionForInfo, [String]) {
         guard let transactionHash = transactionHash.hs.reversedHexData,
-              let originalFullInfo = storage.transactionFullInfo(byHash: transactionHash),
+              let originalFullInfo = try storage.transactionFullInfo(byHash: transactionHash),
               originalFullInfo.transactionWithBlock.blockHeight == nil,
               let originalFee = originalFullInfo.metaData.fee,
               originalFullInfo.metaData.type != .incoming
@@ -235,11 +238,11 @@ class ReplacementTransactionBuilder {
         )
 
         let originalFeeRate = Int(originalFee / originalSize)
-        let descendantTransactions = storage.descendantTransactionsFullInfo(of: transactionHash)
+        let descendantTransactions = try storage.descendantTransactionsFullInfo(of: transactionHash)
         let absoluteFee = try descendantTransactions.map { $0.metaData.fee ?? 0 }.checkedSum()
 
         guard descendantTransactions.allSatisfy({ $0.transactionWithBlock.transaction.conflictingTxHash == nil }),
-              !conflictsResolver.isTransactionReplaced(transaction: originalFullInfo.fullTransaction)
+              try !conflictsResolver.isTransactionReplaced(transaction: originalFullInfo.fullTransaction)
         else {
             throw ReplacementTransactionBuildError.alreadyReplaced
         }
@@ -261,7 +264,7 @@ class ReplacementTransactionBuilder {
         }
 
         let fullTransaction = mutableTransaction.build()
-        metadataExtractor.extract(transaction: fullTransaction)
+        try metadataExtractor.extract(transaction: fullTransaction)
         let metadata = fullTransaction.metaData
 
         return (
@@ -282,8 +285,18 @@ class ReplacementTransactionBuilder {
     }
 
     func replacementInfo(transactionHash: String, type: ReplacementType) -> (originalTransactionSize: Int, feeRange: Range<Int>)? {
+        do {
+            return try _replacementInfo(transactionHash: transactionHash, type: type)
+        } catch {
+            // nil already means "cannot compute"
+            logger?.storageError(error, context: ["ReplacementTransactionBuilder", "replacementInfo"])
+            return nil
+        }
+    }
+
+    private func _replacementInfo(transactionHash: String, type: ReplacementType) throws -> (originalTransactionSize: Int, feeRange: Range<Int>)? {
         guard let transactionHash = transactionHash.hs.reversedHexData,
-              let originalFullInfo = storage.transactionFullInfo(byHash: transactionHash),
+              let originalFullInfo = try storage.transactionFullInfo(byHash: transactionHash),
               originalFullInfo.transactionWithBlock.blockHeight == nil,
               originalFullInfo.metaData.type != .incoming,
               let originalFee = originalFullInfo.metaData.fee
@@ -296,14 +309,14 @@ class ReplacementTransactionBuilder {
             return nil
         }
 
-        let descendantTransactions = storage.descendantTransactionsFullInfo(of: transactionHash)
+        let descendantTransactions = try storage.descendantTransactionsFullInfo(of: transactionHash)
         // nil (can't replace) instead of trapping if invalid stored values overflow
         guard let absoluteFee = try? descendantTransactions.map({ $0.metaData.fee ?? 0 }).checkedSum() else {
             return nil
         }
 
         guard descendantTransactions.allSatisfy({ $0.transactionWithBlock.transaction.conflictingTxHash == nil }),
-              !conflictsResolver.isTransactionReplaced(transaction: originalFullInfo.fullTransaction)
+              try !conflictsResolver.isTransactionReplaced(transaction: originalFullInfo.fullTransaction)
         else {
             return nil
         }
@@ -338,11 +351,11 @@ class ReplacementTransactionBuilder {
             removableOutputsValue = value
         }
 
-        guard let confirmedUtxoTotalValue = try? unspentOutputProvider
-            .confirmedSpendableUtxo(filters: UtxoFilters())
-            .map(\.output.value).checkedSum(),
-            let maxFee = try? originalFee.checkedAdding(removableOutputsValue).checkedAdding(confirmedUtxoTotalValue),
-            absoluteFee <= maxFee
+        let confirmedUtxo = try unspentOutputProvider.confirmedSpendableUtxo(filters: UtxoFilters())
+
+        guard let confirmedUtxoTotalValue = try? confirmedUtxo.map(\.output.value).checkedSum(),
+              let maxFee = try? originalFee.checkedAdding(removableOutputsValue).checkedAdding(confirmedUtxoTotalValue),
+              absoluteFee <= maxFee
         else {
             return nil
         }

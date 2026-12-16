@@ -15,8 +15,8 @@ public class UnspentOutputSelector {
 }
 
 extension UnspentOutputSelector: IUnspentOutputSelector {
-    public func allSpendable(filters: UtxoFilters) -> [UnspentOutput] {
-        provider.spendableUtxo(filters: filters)
+    public func allSpendable(filters: UtxoFilters) throws -> [UnspentOutput] {
+        try provider.spendableUtxo(filters: filters)
     }
 
     public func select(params: SendParameters, outputScriptType: ScriptType = .p2pkh, changeType: ScriptType = .p2pkh, pluginDataOutputSize: Int) throws -> SelectedUnspentOutputInfo {
@@ -24,7 +24,7 @@ extension UnspentOutputSelector: IUnspentOutputSelector {
             throw BitcoinCoreErrors.TransactionSendError.invalidParameters
         }
 
-        let sortedOutputs = allSpendable(filters: params.utxoFilters).sorted(by: { lhs, rhs in
+        let sortedOutputs = try allSpendable(filters: params.utxoFilters).sorted(by: { lhs, rhs in
             (lhs.output.failedToSpend && !rhs.output.failedToSpend) || (
                 lhs.output.failedToSpend == rhs.output.failedToSpend && lhs.output.value < rhs.output.value
             )

@@ -18,11 +18,11 @@ class Blockchain {
 
 extension Blockchain: IBlockchain {
     func connect(merkleBlock: MerkleBlock) throws -> Block {
-        if let existingBlock = storage.block(byHash: merkleBlock.headerHash) {
+        if let existingBlock = try storage.block(byHash: merkleBlock.headerHash) {
             return existingBlock
         }
 
-        guard let previousBlock = previousBlock ?? storage.block(byHash: merkleBlock.header.previousBlockHeaderHash),
+        guard let previousBlock = try previousBlock ?? storage.block(byHash: merkleBlock.header.previousBlockHeaderHash),
               previousBlock.headerHash == merkleBlock.header.previousBlockHeaderHash
         else {
             throw BitcoinCoreErrors.BlockValidation.noPreviousBlock
@@ -37,7 +37,7 @@ extension Blockchain: IBlockchain {
         listener?.onInsert(block: block)
 
         if block.height % 2016 == 0 {
-            storage.deleteUselessBlocks(before: block.height - 2016)
+            try storage.deleteUselessBlocks(before: block.height - 2016)
             storage.releaseMemory()
         }
 
@@ -45,7 +45,7 @@ extension Blockchain: IBlockchain {
     }
 
     func forceAdd(merkleBlock: MerkleBlock, height: Int) throws -> Block {
-        if let existingBlock = storage.block(byHash: merkleBlock.headerHash) {
+        if let existingBlock = try storage.block(byHash: merkleBlock.headerHash) {
             return existingBlock
         }
 
@@ -58,7 +58,7 @@ extension Blockchain: IBlockchain {
     }
 
     func insertLastBlock(header: BlockHeader, height: Int) throws {
-        guard storage.block(byHash: header.headerHash) == nil else {
+        guard try storage.block(byHash: header.headerHash) == nil else {
             return
         }
 
@@ -69,21 +69,21 @@ extension Blockchain: IBlockchain {
     }
 
     func handleFork() throws {
-        guard let firstStaleHeight = storage.block(stale: true, sortedHeight: "ASC")?.height else {
+        guard let firstStaleHeight = try storage.block(stale: true, sortedHeight: "ASC")?.height else {
             return
         }
 
-        let lastNotStaleHeight = storage.block(stale: false, sortedHeight: "DESC")?.height ?? 0
+        let lastNotStaleHeight = try storage.block(stale: false, sortedHeight: "DESC")?.height ?? 0
 
         if firstStaleHeight <= lastNotStaleHeight {
-            let lastStaleHeight = storage.block(stale: true, sortedHeight: "DESC")?.height ?? firstStaleHeight
+            let lastStaleHeight = try storage.block(stale: true, sortedHeight: "DESC")?.height ?? firstStaleHeight
 
             if lastStaleHeight > lastNotStaleHeight {
-                let notStaleBlocks = storage.blocks(heightGreaterThanOrEqualTo: firstStaleHeight, stale: false)
+                let notStaleBlocks = try storage.blocks(heightGreaterThanOrEqualTo: firstStaleHeight, stale: false)
                 try deleteBlocks(blocks: notStaleBlocks)
                 try storage.unstaleAllBlocks()
             } else {
-                let staleBlocks = storage.blocks(stale: true)
+                let staleBlocks = try storage.blocks(stale: true)
                 try deleteBlocks(blocks: staleBlocks)
             }
         } else {
@@ -92,8 +92,8 @@ extension Blockchain: IBlockchain {
     }
 
     func deleteBlocks(blocks: [Block]) throws {
-        let hashes = blocks.reduce(into: [String]()) { acc, block in
-            acc.append(contentsOf: storage.transactions(ofBlock: block).map(\.dataHash.hs.reversedHex))
+        let hashes = try blocks.reduce(into: [String]()) { acc, block in
+            try acc.append(contentsOf: storage.transactions(ofBlock: block).map(\.dataHash.hs.reversedHex))
         }
 
         try storage.delete(blocks: blocks)

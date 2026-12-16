@@ -9,16 +9,15 @@ public class ApiSyncStateManager {
 }
 
 extension ApiSyncStateManager: IApiSyncStateManager {
-    var restored: Bool {
-        get {
-            guard restoreFromApi else {
-                return true
-            }
+    func restored() throws -> Bool {
+        guard restoreFromApi else {
+            return true
+        }
 
-            return storage.initialRestored ?? false
-        }
-        set {
-            storage.set(initialRestored: newValue)
-        }
+        return try storage.initialRestored ?? false
+    }
+
+    func setRestored(_ value: Bool) throws {
+        try storage.set(initialRestored: value)
     }
 }

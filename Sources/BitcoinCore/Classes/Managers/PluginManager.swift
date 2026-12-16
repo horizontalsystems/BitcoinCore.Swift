@@ -84,12 +84,16 @@ extension PluginManager: IPluginManager {
 
                 try plugin.processTransactionWithNullData(transaction: transaction, nullDataChunks: &iterator)
             }
+        } catch where SanitizedError.isStorageError(error) {
+            // the output must not be saved half-recognised: the caller fails the transaction
+            throw error
         } catch {
+            // the OP_RETURN data is not valid plugin data (anyone can write it): the transaction is saved without it
             logger?.error(error)
         }
     }
 
-    func isSpendable(unspentOutput: UnspentOutput) -> Bool {
+    func isSpendable(unspentOutput: UnspentOutput) throws -> Bool {
         guard let pluginId = unspentOutput.output.pluginId else {
             return true
         }
@@ -98,7 +102,13 @@ extension PluginManager: IPluginManager {
             return false
         }
 
-        return (try? plugin.isSpendable(unspentOutput: unspentOutput)) ?? true
+        // any error other than unparsable plugin data is rethrown: it fails closed, the caller cannot list spendable outputs
+        do {
+            return try plugin.isSpendable(unspentOutput: unspentOutput)
+        } catch is IPluginDataError {
+            // unchanged: plugin data that cannot be parsed
+            return true
+        }
     }
 
     public func parsePluginData(fromPlugin pluginId: UInt8, pluginDataString: String, transactionTimestamp: Int) -> IPluginOutputData? {

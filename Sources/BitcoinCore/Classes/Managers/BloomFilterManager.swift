@@ -31,7 +31,7 @@ extension BloomFilterManager: IBloomFilterManager {
         lock.locked { providers.append(provider) }
     }
 
-    func regenerateBloomFilter() {
+    func regenerateBloomFilter() throws {
         // Providers are asked outside the lock (they read storage or take their own locks)
         let (providers, generation) = lock.locked { () -> ([IBloomFilterProvider], Int) in
             lastStartedGeneration += 1
@@ -41,7 +41,7 @@ extension BloomFilterManager: IBloomFilterManager {
         var elements = [Data]()
 
         for provider in providers {
-            elements.append(contentsOf: provider.filterElements())
+            try elements.append(contentsOf: provider.filterElements())
         }
 
         guard !elements.isEmpty else {

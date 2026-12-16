@@ -12,7 +12,7 @@ class BlockSyncer {
     private let publicKeyManager: IPublicKeyManager
 
     private let hashCheckpointThreshold: Int
-    private var state: BlockSyncerState
+    private let state: BlockSyncerState
 
     private let logger: Logger?
 
@@ -31,83 +31,118 @@ class BlockSyncer {
     }
 
     var localDownloadedBestBlockHeight: Int32 {
-        let height = storage.lastBlock?.height
-        return Int32(clamping: height ?? 0)
+        get throws {
+            let height = try storage.lastBlock?.height
+            return Int32(clamping: height ?? 0)
+        }
     }
 
     var localKnownBestBlockHeight: Int32 {
-        let blockchainHashes = storage.blockchainBlockHashes
-        let existingHashesCount = storage.blocksCount(headerHashes: blockchainHashes.map(\.headerHash))
-        return Int32(clamping: Int(localDownloadedBestBlockHeight) + blockchainHashes.count - existingHashesCount)
+        get throws {
+            let blockchainHashes = try storage.blockchainBlockHashes
+            let existingHashesCount = try storage.blocksCount(headerHashes: blockchainHashes.map(\.headerHash))
+            return try Int32(clamping: Int(localDownloadedBestBlockHeight) + blockchainHashes.count - existingHashesCount)
+        }
     }
 
     // We need to clear block hashes when sync peer is disconnected
-    private func clearBlockHashes() {
-        storage.deleteBlockchainBlockHashes()
+    private func clearBlockHashes() throws {
+        try storage.deleteBlockchainBlockHashes()
     }
 
     private func clearPartialBlocks() throws {
         var excludedHashes = [checkpoint.block.headerHash]
         checkpoint.additionalBlocks.forEach { excludedHashes.append($0.headerHash) }
 
-        let blockHashes = storage.blockHashHeaderHashes(except: excludedHashes)
-        let blocksToDelete = storage.blocks(byHexes: blockHashes)
+        let blockHashes = try storage.blockHashHeaderHashes(except: excludedHashes)
+        let blocksToDelete = try storage.blocks(byHexes: blockHashes)
         let partialBlocksToDelete = blocksToDelete.filter(\.partial)
 
         try blockchain.deleteBlocks(blocks: partialBlocksToDelete)
     }
 
     private func handlePartialBlocks() throws {
+        // read before fillGap: a TransactionSyncer failure while it runs keeps the flag set
+        let generation = state.partialBlocksGeneration
         try publicKeyManager.fillGap()
-        state.iteration(hasPartialBlocks: false)
+        state.clearPartialBlocks(ifUnchangedSince: generation)
     }
 }
 
 extension BlockSyncer: IBlockSyncer {
     func prepareForDownload() {
+        // A failed fillGap does not stop the cleanup; clearBlockHashes depends on clearPartialBlocks; handleFork runs regardless
         do {
             try handlePartialBlocks()
-            try clearPartialBlocks()
-            clearBlockHashes()
+        } catch {
+            // the bloom filter may be stale: blocks downloaded until the gap is filled are marked partial and downloaded again
+            logger?.storageError(error, context: ["BlockSyncer", "prepareForDownload", "fillGap"])
+            state.iteration(hasPartialBlocks: true)
+        }
 
+        do {
+            try clearPartialBlocks()
+
+            // only after the partial blocks are gone: they are found through their block hash rows,
+            // so deleting the rows first would orphan them
+            do {
+                try clearBlockHashes()
+            } catch {
+                logger?.storageError(error, context: ["BlockSyncer", "prepareForDownload", "clearBlockHashes"])
+            }
+        } catch {
+            logger?.storageError(error, context: ["BlockSyncer", "prepareForDownload", "clearPartialBlocks"])
+        }
+
+        do {
             try blockchain.handleFork()
         } catch {
-            logger?.error(error)
+            logger?.storageError(error, context: ["BlockSyncer", "prepareForDownload", "handleFork"])
         }
     }
 
     func downloadStarted() {}
 
     func downloadIterationCompleted() {
-        if state.iterationHasPartialBlocks {
-            try? handlePartialBlocks()
+        guard state.iterationHasPartialBlocks else {
+            return
+        }
+
+        do {
+            try handlePartialBlocks()
+        } catch {
+            logger?.storageError(error, context: ["BlockSyncer", "downloadIterationCompleted"])
         }
     }
 
     func downloadCompleted() {
-        try? blockchain.handleFork()
+        do {
+            try blockchain.handleFork()
+        } catch {
+            logger?.storageError(error, context: ["BlockSyncer", "downloadCompleted"])
+        }
     }
 
     func downloadFailed() {
         prepareForDownload()
     }
 
-    func getBlockHashes(limit: Int) -> [BlockHash] {
-        storage.blockHashesSortedBySequenceAndHeight(limit: limit)
+    func getBlockHashes(limit: Int) throws -> [BlockHash] {
+        try storage.blockHashesSortedBySequenceAndHeight(limit: limit)
     }
 
-    func getBlockLocatorHashes(peerLastBlockHeight: Int32) -> [Data] {
+    func getBlockLocatorHashes(peerLastBlockHeight: Int32) throws -> [Data] {
         var blockLocatorHashes = [Data]()
 
-        if let lastBlockHash = storage.lastBlockchainBlockHash {
+        if let lastBlockHash = try storage.lastBlockchainBlockHash {
             blockLocatorHashes.append(lastBlockHash.headerHash)
         } else {
-            for block in storage.blocks(heightGreaterThan: checkpoint.block.height, sortedBy: Block.Columns.height, limit: 10) {
+            for block in try storage.blocks(heightGreaterThan: checkpoint.block.height, sortedBy: Block.Columns.height, limit: 10) {
                 blockLocatorHashes.append(block.headerHash)
             }
         }
 
-        if let peerLastBlock = storage.block(byHeight: Int(peerLastBlockHeight)) {
+        if let peerLastBlock = try storage.block(byHeight: Int(peerLastBlockHeight)) {
             if !blockLocatorHashes.contains(peerLastBlock.headerHash) {
                 blockLocatorHashes.append(peerLastBlock.headerHash)
             }
@@ -118,9 +153,9 @@ extension BlockSyncer: IBlockSyncer {
         return blockLocatorHashes
     }
 
-    func add(blockHashes: [Data]) {
-        var lastOrder = storage.lastBlockHash?.sequence ?? 0
-        let existingHashes = storage.blockHashHeaderHashes
+    func add(blockHashes: [Data]) throws {
+        var lastOrder = try storage.lastBlockHash?.sequence ?? 0
+        let existingHashes = try storage.blockHashHeaderHashes
 
         let blockHashes: [BlockHash] = blockHashes
             .filter {
@@ -130,7 +165,7 @@ extension BlockSyncer: IBlockSyncer {
                 return factory.blockHash(withHeaderHash: $0, height: 0, order: lastOrder)
             }
 
-        storage.add(blockHashes: blockHashes)
+        try storage.add(blockHashes: blockHashes)
     }
 
     func handle(merkleBlock: MerkleBlock, maxBlockHeight: Int32) throws {
@@ -151,7 +186,7 @@ extension BlockSyncer: IBlockSyncer {
         if state.iterationHasPartialBlocks {
             try storage.setBlockPartial(hash: block.headerHash)
         } else {
-            storage.deleteBlockHash(byHash: block.headerHash)
+            try storage.deleteBlockHash(byHash: block.headerHash)
         }
 
         if merkleBlock.height != nil {

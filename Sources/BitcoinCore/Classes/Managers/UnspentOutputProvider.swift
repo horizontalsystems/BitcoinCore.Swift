@@ -5,32 +5,34 @@ class UnspentOutputProvider {
 
     // Confirmed incoming and all outgoing unspent outputs
     private var allUtxo: [UnspentOutput] {
-        let lastBlockHeight = storage.lastBlock?.height ?? 0
+        get throws {
+            let lastBlockHeight = try storage.lastBlock?.height ?? 0
 
-        return storage.unspentOutputs()
-            .filter { unspentOutput in
-                // If a transaction is an outgoing transaction, then it can be used
-                // even if it's not included in a block yet
-                if unspentOutput.transaction.isOutgoing {
-                    return true
+            return try storage.unspentOutputs()
+                .filter { unspentOutput in
+                    // If a transaction is an outgoing transaction, then it can be used
+                    // even if it's not included in a block yet
+                    if unspentOutput.transaction.isOutgoing {
+                        return true
+                    }
+
+                    // If a transaction is an incoming transaction, then it can be used
+                    // only if it's included in a block and has enough number of confirmations
+                    guard let blockHeight = unspentOutput.blockHeight else {
+                        return false
+                    }
+
+                    return blockHeight <= lastBlockHeight - confirmationsThreshold + 1
                 }
-
-                // If a transaction is an incoming transaction, then it can be used
-                // only if it's included in a block and has enough number of confirmations
-                guard let blockHeight = unspentOutput.blockHeight else {
-                    return false
-                }
-
-                return blockHeight <= lastBlockHeight - confirmationsThreshold + 1
-            }
+        }
     }
 
-    private var unspendableTimeLockedUtxo: [UnspentOutput] {
-        allUtxo.filter { !pluginManager.isSpendable(unspentOutput: $0) }
+    private func unspendableTimeLockedUtxo() throws -> [UnspentOutput] {
+        try allUtxo.filter { try !pluginManager.isSpendable(unspentOutput: $0) }
     }
 
-    private var unspendableNotRelayedUtxo: [UnspentOutput] {
-        allUtxo.filter { $0.transaction.status != .relayed }
+    private func unspendableNotRelayedUtxo() throws -> [UnspentOutput] {
+        try allUtxo.filter { $0.transaction.status != .relayed }
     }
 
     init(storage: IStorage, pluginManager: IPluginManager, confirmationsThreshold: Int) {
@@ -41,9 +43,9 @@ class UnspentOutputProvider {
 }
 
 extension UnspentOutputProvider: IUnspentOutputProvider {
-    func spendableUtxo(filters: UtxoFilters) -> [UnspentOutput] {
-        allUtxo.filter { utxo in
-            guard pluginManager.isSpendable(unspentOutput: utxo), utxo.transaction.status == .relayed else {
+    func spendableUtxo(filters: UtxoFilters) throws -> [UnspentOutput] {
+        try allUtxo.filter { utxo in
+            guard try pluginManager.isSpendable(unspentOutput: utxo), utxo.transaction.status == .relayed else {
                 return false
             }
 
@@ -52,7 +54,7 @@ extension UnspentOutputProvider: IUnspentOutputProvider {
             }
 
             if let outputsCount = filters.maxOutputsCountForInputs,
-               storage.outputsCount(transactionHash: utxo.transaction.dataHash) > outputsCount
+               try storage.outputsCount(transactionHash: utxo.transaction.dataHash) > outputsCount
             {
                 return false
             }
@@ -62,10 +64,10 @@ extension UnspentOutputProvider: IUnspentOutputProvider {
     }
 
     // Only confirmed spendable outputs
-    func confirmedSpendableUtxo(filters: UtxoFilters) -> [UnspentOutput] {
-        let lastBlockHeight = storage.lastBlock?.height ?? 0
+    func confirmedSpendableUtxo(filters: UtxoFilters) throws -> [UnspentOutput] {
+        let lastBlockHeight = try storage.lastBlock?.height ?? 0
 
-        return spendableUtxo(filters: filters)
+        return try spendableUtxo(filters: filters)
             .filter { unspentOutput in
                 guard let blockHeight = unspentOutput.blockHeight else {
                     return false
@@ -78,11 +80,13 @@ extension UnspentOutputProvider: IUnspentOutputProvider {
 
 extension UnspentOutputProvider: IBalanceProvider {
     var balanceInfo: BalanceInfo {
-        // saturating: identical to `reduce(0, +)` unless stored outputs hold invalid values
-        let spendable = spendableUtxo(filters: UtxoFilters()).map(\.output.value).saturatingSum()
-        let unspendableTimeLocked = unspendableTimeLockedUtxo.map(\.output.value).saturatingSum()
-        let unspendableNotRelayed = unspendableNotRelayedUtxo.map(\.output.value).saturatingSum()
+        get throws {
+            // saturating: identical to `reduce(0, +)` unless stored outputs hold invalid values
+            let spendable = try spendableUtxo(filters: UtxoFilters()).map(\.output.value).saturatingSum()
+            let unspendableTimeLocked = try unspendableTimeLockedUtxo().map(\.output.value).saturatingSum()
+            let unspendableNotRelayed = try unspendableNotRelayedUtxo().map(\.output.value).saturatingSum()
 
-        return BalanceInfo(spendable: spendable, unspendableTimeLocked: unspendableTimeLocked, unspendableNotRelayed: unspendableNotRelayed)
+            return BalanceInfo(spendable: spendable, unspendableTimeLocked: unspendableTimeLocked, unspendableNotRelayed: unspendableNotRelayed)
+        }
     }
 }

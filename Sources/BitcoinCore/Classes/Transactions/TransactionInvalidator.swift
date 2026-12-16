@@ -14,8 +14,8 @@ class TransactionInvalidator {
 }
 
 extension TransactionInvalidator: ITransactionInvalidator {
-    public func invalidate(transaction: Transaction) {
-        let invalidTransactionsFullInfo = storage.descendantTransactionsFullInfo(of: transaction.dataHash)
+    public func invalidate(transaction: Transaction) throws {
+        let invalidTransactionsFullInfo = try storage.descendantTransactionsFullInfo(of: transaction.dataHash)
 
         guard !invalidTransactionsFullInfo.isEmpty else {
             return
@@ -41,7 +41,7 @@ extension TransactionInvalidator: ITransactionInvalidator {
             )
         }
 
-        try? storage.moveTransactionsTo(invalidTransactions: invalidTransactions)
+        try storage.moveTransactionsTo(invalidTransactions: invalidTransactions)
         listener?.onUpdate(updated: invalidTransactions, inserted: [], inBlock: nil)
     }
 }

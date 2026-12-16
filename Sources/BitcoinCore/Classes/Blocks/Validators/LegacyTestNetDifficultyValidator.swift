@@ -24,7 +24,7 @@ public class LegacyTestNetDifficultyValidator: IBlockChainedValidator {
             var cursorBlock = previousBlock
 
             while !(cursorBlock.height % heightInterval == 0), cursorBlock.bits == maxTargetBits {
-                guard let previousBlock = blockHelper.previous(for: cursorBlock, count: 1) else {
+                guard let previousBlock = try blockHelper.previous(for: cursorBlock, count: 1) else {
                     throw BitcoinCoreErrors.BlockValidation.noPreviousBlock
                 }
                 cursorBlock = previousBlock

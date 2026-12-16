@@ -6,12 +6,12 @@ class WatchAddressPublicKeyManager: IPublicKeyFetcher, IPublicKeyManager, IBloom
 
     weak var bloomFilterManager: IBloomFilterManager?
 
-    init(storage: IStorage, publicKey: WatchAddressPublicKey, restoreKeyConverter: RestoreKeyConverterChain) {
+    init(storage: IStorage, publicKey: WatchAddressPublicKey, restoreKeyConverter: RestoreKeyConverterChain) throws {
         self.publicKey = publicKey
         self.restoreKeyConverter = restoreKeyConverter
 
-        if !storage.publicKeys().contains(where: { $0.path == publicKey.path }) {
-            storage.add(publicKeys: [publicKey])
+        if try !storage.publicKeys().contains(where: { $0.path == publicKey.path }) {
+            try storage.add(publicKeys: [publicKey])
         }
     }
 
@@ -27,17 +27,17 @@ class WatchAddressPublicKeyManager: IPublicKeyFetcher, IPublicKeyManager, IBloom
         publicKey
     }
 
-    func usedPublicKeys(change _: Bool) -> [PublicKey] {
+    func usedPublicKeys(change _: Bool) throws -> [PublicKey] {
         []
     }
 
     func fillGap() throws {
-        bloomFilterManager?.regenerateBloomFilter()
+        try bloomFilterManager?.regenerateBloomFilter()
     }
 
-    func addKeys(keys _: [PublicKey]) {}
+    func addKeys(keys _: [PublicKey]) throws {}
 
-    func gapShifts() -> Bool {
+    func gapShifts() throws -> Bool {
         false
     }
 
@@ -45,7 +45,7 @@ class WatchAddressPublicKeyManager: IPublicKeyFetcher, IPublicKeyManager, IBloom
         throw PublicKeyManager.PublicKeyManagerError.invalidPath
     }
 
-    func filterElements() -> [Data] {
+    func filterElements() throws -> [Data] {
         restoreKeyConverter.bloomFilterElements(publicKey: publicKey)
     }
 }

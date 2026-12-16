@@ -55,31 +55,28 @@ public extension Checkpoint {
         case wrongParameters
     }
 
-    static func resolveCheckpoint(network: INetwork, syncMode: BitcoinCore.SyncMode, storage: IStorage) -> Checkpoint {
-        let lastBlock = storage.lastBlock
+    static func resolveCheckpoint(network: INetwork, syncMode: BitcoinCore.SyncMode, storage: IStorage) throws -> Checkpoint {
+        let lastBlock = try storage.lastBlock
         let checkpoint: Checkpoint
 
         if syncMode == .full {
-            checkpoint = network.bip44Checkpoint
+            checkpoint = try network.bip44Checkpoint
         } else {
-            let lastCheckpoint = network.lastCheckpoint
+            let lastCheckpoint = try network.lastCheckpoint
 
             if let block = lastBlock, block.height < lastCheckpoint.block.height {
                 // When app is updated there may be case when the last block in DB is earlier than new checkpoint block.
                 // In this case we set the very first checkpoint block for bip44,
                 // since it surely will be earlier than the last block in DB
-                checkpoint = network.bip44Checkpoint
+                checkpoint = try network.bip44Checkpoint
             } else {
                 checkpoint = lastCheckpoint
             }
         }
 
         if lastBlock == nil {
-            storage.save(block: checkpoint.block)
-
-            for block in checkpoint.additionalBlocks {
-                storage.save(block: block)
-            }
+            // one transaction: a failure must not leave the checkpoint block without its additional blocks
+            try storage.save(blocks: [checkpoint.block] + checkpoint.additionalBlocks)
         }
 
         return checkpoint

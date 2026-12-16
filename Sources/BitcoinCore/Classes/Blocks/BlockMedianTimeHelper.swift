@@ -13,19 +13,21 @@ public class BlockMedianTimeHelper {
 
 extension BlockMedianTimeHelper: IBlockMedianTimeHelper {
     public var medianTimePast: Int? {
-        storage.lastBlock.flatMap {
-            if approximate {
-                // The median time is 6 blocks earlier which is approximately equal to 1 hour.
-                return $0.timestamp - 3600
-            } else {
-                return medianTimePast(block: $0)
+        get throws {
+            try storage.lastBlock.flatMap {
+                if approximate {
+                    // The median time is 6 blocks earlier which is approximately equal to 1 hour.
+                    return $0.timestamp - 3600
+                } else {
+                    return try medianTimePast(block: $0)
+                }
             }
         }
     }
 
-    public func medianTimePast(block: Block) -> Int? {
+    public func medianTimePast(block: Block) throws -> Int? {
         let startIndex = block.height - medianTimeSpan + 1
-        let median = storage.timestamps(from: startIndex, to: block.height)
+        let median = try storage.timestamps(from: startIndex, to: block.height)
 
         if block.height >= medianTimeSpan, median.count < medianTimeSpan {
             return nil

@@ -6,8 +6,8 @@ class UnspentOutputSelectorChain: IUnspentOutputSelector {
         self.provider = provider
     }
 
-    public func allSpendable(filters: UtxoFilters) -> [UnspentOutput] {
-        provider.spendableUtxo(filters: filters)
+    public func allSpendable(filters: UtxoFilters) throws -> [UnspentOutput] {
+        try provider.spendableUtxo(filters: filters)
     }
 
     func select(params: SendParameters, outputScriptType: ScriptType, changeType: ScriptType, pluginDataOutputSize: Int) throws -> SelectedUnspentOutputInfo {

@@ -17,19 +17,19 @@ class TransactionExtractor {
 }
 
 extension TransactionExtractor: ITransactionExtractor {
-    func extract(transaction: FullTransaction) {
-        outputScriptTypeParser.extract(transaction: transaction)
-        publicKeySetter.extract(transaction: transaction)
+    func extract(transaction: FullTransaction) throws {
+        try outputScriptTypeParser.extract(transaction: transaction)
+        try publicKeySetter.extract(transaction: transaction)
 
         if let nullDataOutput = transaction.outputs.last(where: { $0.scriptType == .nullData }) {
-            try? pluginManager.processTransactionWithNullData(transaction: transaction, nullDataOutput: nullDataOutput)
+            try pluginManager.processTransactionWithNullData(transaction: transaction, nullDataOutput: nullDataOutput)
         }
 
-        metaDataExtractor.extract(transaction: transaction)
+        try metaDataExtractor.extract(transaction: transaction)
 
         if transaction.header.isMine {
-            outputAddressExtractor.extract(transaction: transaction)
-            inputExtractor.extract(transaction: transaction)
+            try outputAddressExtractor.extract(transaction: transaction)
+            try inputExtractor.extract(transaction: transaction)
         }
     }
 }

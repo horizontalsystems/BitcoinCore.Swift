@@ -164,7 +164,7 @@ public class BitcoinCoreBuilder {
         let unspentOutputProvider = UnspentOutputProvider(storage: storage, pluginManager: pluginManager, confirmationsThreshold: confirmationsThreshold)
         var transactionInfoConverter = transactionInfoConverter ?? TransactionInfoConverter()
         transactionInfoConverter.baseTransactionInfoConverter = BaseTransactionInfoConverter(pluginManager: pluginManager)
-        let dataProvider = DataProvider(storage: storage, balanceProvider: unspentOutputProvider, transactionInfoConverter: transactionInfoConverter)
+        let dataProvider = try DataProvider(storage: storage, balanceProvider: unspentOutputProvider, transactionInfoConverter: transactionInfoConverter, logger: logger)
 
         let reachabilityManager = ReachabilityManager()
 
@@ -175,7 +175,7 @@ public class BitcoinCoreBuilder {
         let blockHashScanHelper: IBlockHashScanHelper
 
         if let watchAddressPublicKey {
-            let manager = WatchAddressPublicKeyManager(storage: storage, publicKey: watchAddressPublicKey, restoreKeyConverter: restoreKeyConverterChain)
+            let manager = try WatchAddressPublicKeyManager(storage: storage, publicKey: watchAddressPublicKey, restoreKeyConverter: restoreKeyConverterChain)
             publicKeyManager = manager
             publicKeyFetcher = manager
             blockHashScanHelper = WatchAddressBlockHashScanHelper()
@@ -189,12 +189,12 @@ public class BitcoinCoreBuilder {
                     let fetcher = MultiAccountPublicKeyFetcher(hdWallet: wallet)
                     publicKeyFetcher = fetcher
                     multiAccountPublicKeyFetcher = fetcher
-                    publicKeyManager = PublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain)
+                    publicKeyManager = PublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain, logger: logger)
                 case .account:
                     let wallet = HDAccountWallet(privateKey: privateKey)
                     hdWallet = wallet
                     publicKeyFetcher = PublicKeyFetcher(hdAccountWallet: wallet)
-                    publicKeyManager = AccountPublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain)
+                    publicKeyManager = AccountPublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain, logger: logger)
                 case .bip32:
                     throw BuildError.notSupported
                 }
@@ -203,7 +203,7 @@ public class BitcoinCoreBuilder {
                 case .account:
                     let wallet = HDWatchAccountWallet(publicKey: publicKey)
                     publicKeyFetcher = WatchPublicKeyFetcher(hdWatchAccountWallet: wallet)
-                    publicKeyManager = AccountPublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain)
+                    publicKeyManager = AccountPublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain, logger: logger)
                 default: throw BuildError.notSupported
                 }
             }
@@ -223,7 +223,7 @@ public class BitcoinCoreBuilder {
 
         let pendingOutpointsProvider = PendingOutpointsProvider(storage: storage)
 
-        let transactionMetadataExtractor = TransactionMetadataExtractor(storage: storage)
+        let transactionMetadataExtractor = try TransactionMetadataExtractor(storage: storage)
         let irregularOutputFinder = IrregularOutputFinder(storage: storage, additionalScripts: watchAddressPublicKey == nil ? [] : [ScriptType.p2pkh])
         let transactionInputExtractor = TransactionInputExtractor(storage: storage, scriptConverter: scriptConverter, addressConverter: addressConverter, logger: logger)
         let publicKeySetter = TransactionPublicKeySetter(storage: storage)
@@ -242,15 +242,16 @@ public class BitcoinCoreBuilder {
 
         let peerManager = PeerManager()
         let unspentOutputSelector = UnspentOutputSelectorChain(provider: unspentOutputProvider)
-        let pendingTransactionSyncer = TransactionSyncer(storage: storage, processor: pendingTransactionProcessor, invalidator: transactionInvalidator, publicKeyManager: publicKeyManager)
-        let watchedTransactionManager = WatchedTransactionManager()
+        let blockSyncerState = BlockSyncerState()
+        let pendingTransactionSyncer = TransactionSyncer(storage: storage, processor: pendingTransactionProcessor, invalidator: transactionInvalidator, publicKeyManager: publicKeyManager, blockSyncerState: blockSyncerState, logger: logger)
+        let watchedTransactionManager = WatchedTransactionManager(logger: logger)
 
         let blockHashScanner = BlockHashScanner(restoreKeyConverter: restoreKeyConverterChain, provider: apiTransactionProvider, helper: blockHashScanHelper)
 
         let bloomFilterManager = BloomFilterManager(factory: factory)
         let bloomFilterLoader = BloomFilterLoader(bloomFilterManager: bloomFilterManager, peerManager: peerManager)
         let blockchain = Blockchain(storage: storage, blockValidator: blockValidator, factory: factory, listener: dataProvider)
-        let blockSyncer = BlockSyncer.instance(storage: storage, checkpoint: checkpoint, factory: factory, transactionProcessor: blockTransactionProcessor, blockchain: blockchain, publicKeyManager: publicKeyManager, logger: logger)
+        let blockSyncer = BlockSyncer.instance(storage: storage, checkpoint: checkpoint, factory: factory, transactionProcessor: blockTransactionProcessor, blockchain: blockchain, publicKeyManager: publicKeyManager, logger: logger, state: blockSyncerState)
 
         var apiSyncer: IApiSyncer
         let initialDownload: IInitialDownload
@@ -276,11 +277,12 @@ public class BitcoinCoreBuilder {
             let blockDiscoveryBatch = BlockDiscoveryBatch(checkpoint: checkpoint, gapLimit: 20, blockHashScanner: blockHashScanner, publicKeyFetcher: publicKeyFetcher)
             apiSyncer = ApiSyncer(storage: storage, blockDiscovery: blockDiscoveryBatch, publicKeyManager: publicKeyManager, multiAccountPublicKeyFetcher: multiAccountPublicKeyFetcher, apiSyncStateManager: apiSyncStateManager, logger: logger)
 
-            initialDownload = InitialBlockDownload(blockSyncer: blockSyncer, peerManager: peerManager, merkleBlockValidator: merkleBlockValidator, logger: logger)
+            initialDownload = InitialBlockDownload(blockSyncer: blockSyncer, peerManager: peerManager, merkleBlockValidator: merkleBlockValidator, checkpointHeight: checkpoint.block.height, logger: logger)
         }
 
-        let peerGroup = PeerGroup(factory: factory, reachabilityManager: reachabilityManager, peerAddressManager: peerAddressManager, peerCount: peerCount, localDownloadedBestBlockHeight: blockSyncer.localDownloadedBestBlockHeight, peerManager: peerManager, logger: logger)
-        let syncManager = SyncManager(reachabilityManager: reachabilityManager, apiSyncer: apiSyncer, peerGroup: peerGroup, storage: storage, syncMode: syncMode, bestBlockHeight: blockSyncer.localDownloadedBestBlockHeight)
+        let localDownloadedBestBlockHeight = try blockSyncer.localDownloadedBestBlockHeight
+        let peerGroup = PeerGroup(factory: factory, reachabilityManager: reachabilityManager, peerAddressManager: peerAddressManager, peerCount: peerCount, localDownloadedBestBlockHeight: localDownloadedBestBlockHeight, peerManager: peerManager, logger: logger)
+        let syncManager = SyncManager(reachabilityManager: reachabilityManager, apiSyncer: apiSyncer, peerGroup: peerGroup, storage: storage, syncMode: syncMode, bestBlockHeight: localDownloadedBestBlockHeight, logger: logger)
 
         bloomFilterLoader.subscribeTo(publisher: peerGroup.publisher)
         blockSyncer.listener = syncManager
@@ -329,7 +331,7 @@ public class BitcoinCoreBuilder {
             transactionSendTimer.delegate = transactionSender
 
             transactionCreator = TransactionCreator(transactionBuilder: _transactionBuilder, transactionProcessor: pendingTransactionProcessor, transactionSender: transactionSenderInstance, transactionSigner: transactionSigner, bloomFilterManager: bloomFilterManager, logger: logger)
-            replacementTransactionBuilder = ReplacementTransactionBuilder(storage: storage, sizeCalculator: transactionSizeCalculatorInstance, dustCalculator: dustCalculatorInstance, factory: factory, metadataExtractor: transactionMetadataExtractor, pluginManager: pluginManager, unspentOutputProvider: unspentOutputProvider, transactionConflictsResolver: transactionConflictResolver)
+            replacementTransactionBuilder = ReplacementTransactionBuilder(storage: storage, sizeCalculator: transactionSizeCalculatorInstance, dustCalculator: dustCalculatorInstance, factory: factory, metadataExtractor: transactionMetadataExtractor, pluginManager: pluginManager, unspentOutputProvider: unspentOutputProvider, transactionConflictsResolver: transactionConflictResolver, logger: logger)
         }
         let mempoolTransactions = MempoolTransactions(transactionSyncer: pendingTransactionSyncer, transactionSender: transactionSender)
 
@@ -355,7 +357,8 @@ public class BitcoinCoreBuilder {
                                       pluginManager: pluginManager,
                                       watchedTransactionManager: watchedTransactionManager,
                                       purpose: purpose,
-                                      peerManager: peerManager)
+                                      peerManager: peerManager,
+                                      logger: logger)
 
         dataProvider.delegate = bitcoinCore
         syncManager.delegate = bitcoinCore

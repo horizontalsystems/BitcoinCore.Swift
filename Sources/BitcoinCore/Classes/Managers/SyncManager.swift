@@ -10,6 +10,7 @@ class SyncManager {
     private let apiSyncer: IApiSyncer
     private let peerGroup: IPeerGroup
     private let storage: IStorage
+    private let logger: Logger?
     let syncMode: BitcoinCore.SyncMode
 
     // Guards the fields below; they are written from the main thread, event loops and the cooperative pool.
@@ -58,11 +59,12 @@ class SyncManager {
         }
     }
 
-    init(reachabilityManager: ReachabilityManager, apiSyncer: IApiSyncer, peerGroup: IPeerGroup, storage: IStorage, syncMode: BitcoinCore.SyncMode, bestBlockHeight: Int32) {
+    init(reachabilityManager: ReachabilityManager, apiSyncer: IApiSyncer, peerGroup: IPeerGroup, storage: IStorage, syncMode: BitcoinCore.SyncMode, bestBlockHeight: Int32, logger: Logger? = nil) {
         self.reachabilityManager = reachabilityManager
         self.apiSyncer = apiSyncer
         self.peerGroup = peerGroup
         self.storage = storage
+        self.logger = logger
         self.syncMode = syncMode
         initialBestBlockHeight = bestBlockHeight
         currentBestBlockHeight = bestBlockHeight
@@ -130,11 +132,26 @@ class SyncManager {
     }
 
     private func startSync() {
-        if apiSyncer.willSync {
+        let willSync: Bool
+
+        do {
+            willSync = try apiSyncer.willSync
+        } catch {
+            handle(storageError: error, context: "startSync")
+            return
+        }
+
+        if willSync {
             startInitialSync()
         } else {
             startPeerGroup()
         }
+    }
+
+    /// A local storage error ends the current sync attempt; the next `start()` / reachability change retries it.
+    private func handle(storageError error: Error, context: String) {
+        logger?.storageError(error, context: ["SyncManager", context])
+        set(syncState: .notSynced(error: error))
     }
 }
 
@@ -174,7 +191,15 @@ extension SyncManager: ISyncManager {
 
 extension SyncManager: IApiSyncerListener {
     func onSyncSuccess() {
-        let apiBlockHashesCount = storage.apiBlockHashesCount
+        let apiBlockHashesCount: Int
+
+        do {
+            apiBlockHashesCount = try storage.apiBlockHashesCount
+        } catch {
+            handle(storageError: error, context: "onSyncSuccess")
+            return
+        }
+
         lock.locked { forceAddedBlocksTotal = apiBlockHashesCount }
 
         if peerGroup.started {
@@ -235,7 +260,15 @@ extension SyncManager: IBlockSyncListener {
             return
         }
 
-        let apiBlockHashesCount = storage.apiBlockHashesCount
+        let apiBlockHashesCount: Int
+
+        do {
+            apiBlockHashesCount = try storage.apiBlockHashesCount
+        } catch {
+            handle(storageError: error, context: "blockForceAdded")
+            return
+        }
+
         let forceAddedBlocksTotal = lock.locked { self.forceAddedBlocksTotal }
         let forceAddedBlocks = forceAddedBlocksTotal - apiBlockHashesCount
 

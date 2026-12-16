@@ -58,7 +58,7 @@ class ApiSyncer {
         }
         log += "has \(keys.count) keys and \(blockHashes.count) blocks"
         logger?.debug(log)
-        publicKeyManager.addKeys(keys: keys)
+        try publicKeyManager.addKeys(keys: keys)
 
         // If gap shift is found
         if let multiAccountFetcher = multiAccountPublicKeyFetcher {
@@ -66,7 +66,7 @@ class ApiSyncer {
                 handleSuccess(generation: generation)
             } else {
                 // add hashes, increase and check next account
-                storage.add(blockHashes: blockHashes)
+                try storage.add(blockHashes: blockHashes)
 
                 // a terminated sync must not advance the account of the next one
                 guard isCurrent(generation: generation) else {
@@ -78,7 +78,7 @@ class ApiSyncer {
             }
         } else {
             // just add hashes and finish
-            storage.add(blockHashes: blockHashes)
+            try storage.add(blockHashes: blockHashes)
             handleSuccess(generation: generation)
         }
     }
@@ -88,7 +88,13 @@ class ApiSyncer {
             return
         }
 
-        apiSyncStateManager.restored = true
+        do {
+            try apiSyncStateManager.setRestored(true)
+        } catch {
+            handle(generation: generation, error: error)
+            return
+        }
+
         notifyIfCurrent(generation: generation) { $0.onSyncSuccess() }
     }
 
@@ -98,7 +104,8 @@ class ApiSyncer {
             return
         }
 
-        logger?.error(error, context: ["apiSync"], save: true)
+        // No URL or response body: legacy API sources put address lists in the URL path
+        logger?.storageError(error, context: ["apiSync"])
         notifyIfCurrent(generation: generation) { $0.onSyncFailed(error: error) }
     }
 
@@ -136,7 +143,9 @@ class ApiSyncer {
 
 extension ApiSyncer: IApiSyncer {
     var willSync: Bool {
-        !apiSyncStateManager.restored
+        get throws {
+            try !apiSyncStateManager.restored()
+        }
     }
 
     func sync() {

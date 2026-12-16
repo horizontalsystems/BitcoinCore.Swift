@@ -33,12 +33,12 @@ open class AbstractKit {
         bitcoinCore.syncState
     }
 
-    open func transactions(fromUid: String? = nil, type: TransactionFilterType?, descending: Bool, limit: Int? = nil) -> [TransactionInfo] {
-        bitcoinCore.transactions(fromUid: fromUid, type: type, descending: descending, limit: limit)
+    open func transactions(fromUid: String? = nil, type: TransactionFilterType?, descending: Bool, limit: Int? = nil) throws -> [TransactionInfo] {
+        try bitcoinCore.transactions(fromUid: fromUid, type: type, descending: descending, limit: limit)
     }
 
-    open func transaction(hash: String) -> TransactionInfo? {
-        bitcoinCore.transaction(hash: hash)
+    open func transaction(hash: String) throws -> TransactionInfo? {
+        try bitcoinCore.transaction(hash: hash)
     }
 
     open func send(params: SendParameters) throws -> FullTransaction {
@@ -93,16 +93,16 @@ open class AbstractKit {
         try bitcoinCore.minSpendableValue(params: params)
     }
 
-    open func unspentOutputs(filters: UtxoFilters) -> [UnspentOutputInfo] {
-        bitcoinCore.unspentOutputs(filters: filters).map(\.info)
+    open func unspentOutputs(filters: UtxoFilters) throws -> [UnspentOutputInfo] {
+        try bitcoinCore.unspentOutputs(filters: filters).map(\.info)
     }
 
     open func receiveAddress() -> String {
         bitcoinCore.receiveAddress()
     }
 
-    open func usedAddresses(change: Bool) -> [UsedAddress] {
-        bitcoinCore.usedAddresses(change: change)
+    open func usedAddresses(change: Bool) throws -> [UsedAddress] {
+        try bitcoinCore.usedAddresses(change: change)
     }
 
     open func changePublicKey() throws -> PublicKey {
@@ -129,8 +129,8 @@ open class AbstractKit {
         bitcoinCore.statusInfo
     }
 
-    public func rawTransaction(transactionHash: String) -> String? {
-        bitcoinCore.rawTransaction(transactionHash: transactionHash)
+    public func rawTransaction(transactionHash: String) throws -> String? {
+        try bitcoinCore.rawTransaction(transactionHash: transactionHash)
     }
 
     public func speedUpTransaction(transactionHash: String, minFee: Int) throws -> ReplacementTransaction {
@@ -151,11 +151,12 @@ open class AbstractKit {
     }
 
     public func cancelTransactionInfo(transactionHash: String) -> (originalTransactionSize: Int, feeRange: Range<Int>)? {
-        if let receivePublicKey = try? bitcoinCore.receivePublicKey(),
-           let address = try? bitcoinCore.address(from: receivePublicKey)
-        {
+        do {
+            let receivePublicKey = try bitcoinCore.receivePublicKey()
+            let address = try bitcoinCore.address(from: receivePublicKey)
             return bitcoinCore.replacmentTransactionInfo(transactionHash: transactionHash, type: .cancel(address: address, publicKey: receivePublicKey))
-        } else {
+        } catch {
+            bitcoinCore.logger?.errorSavedIfStorage(error, context: ["AbstractKit", "cancelTransactionInfo"])
             return nil
         }
     }

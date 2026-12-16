@@ -1,4 +1,5 @@
 import Foundation
+import HsToolKit
 
 class WatchedTransactionManager {
     struct P2ShOutputFilter {
@@ -16,10 +17,12 @@ class WatchedTransactionManager {
     private var p2ShOutputFilters = [P2ShOutputFilter]()
     private var outpointFilters = [OutpointFilter]()
     private let queue: DispatchQueue
+    private let logger: Logger?
     weak var bloomFilterManager: IBloomFilterManager?
 
-    init(queue: DispatchQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.watched-transactions-manager", qos: .background)) {
+    init(queue: DispatchQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.watched-transactions-manager", qos: .background), logger: Logger? = nil) {
         self.queue = queue
+        self.logger = logger
     }
 
     private var filtersSnapshot: ([P2ShOutputFilter], [OutpointFilter]) {
@@ -59,7 +62,13 @@ extension WatchedTransactionManager: IWatchedTransactionManager {
                 outpointFilters.append(OutpointFilter(transactionHash: transactionHash, outputIndex: outputIndex, delegate: delegate))
             }
         }
-        bloomFilterManager?.regenerateBloomFilter()
+
+        do {
+            try bloomFilterManager?.regenerateBloomFilter()
+        } catch {
+            // the filter is added; the next regeneration (new keys, new transactions) includes it
+            logger?.storageError(error, context: ["WatchedTransactionManager", "add"])
+        }
     }
 }
 

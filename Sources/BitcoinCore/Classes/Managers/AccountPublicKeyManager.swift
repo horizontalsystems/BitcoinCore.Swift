@@ -1,5 +1,6 @@
 import Foundation
 import HdWalletKit
+import HsToolKit
 
 class AccountPublicKeyManager {
     private let restoreKeyConverter: IRestoreKeyConverter
@@ -29,7 +30,7 @@ class AccountPublicKeyManager {
             keys = try hdWallet.publicKeys(indices: indices, external: external)
         }
 
-        addKeys(keys: keys)
+        try addKeys(keys: keys)
     }
 
     private func gapKeysCount(publicKeyResults publicKeysWithUsedStates: [PublicKeyWithUsedState]) -> Int {
@@ -41,7 +42,7 @@ class AccountPublicKeyManager {
     }
 
     private func publicKey(external: Bool) throws -> PublicKey {
-        guard let unusedKey = storage.publicKeysWithUsedState()
+        guard let unusedKey = try storage.publicKeysWithUsedState()
             .filter({ $0.publicKey.external == external && !$0.used })
             .sorted(by: { $0.publicKey.index < $1.publicKey.index })
             .first
@@ -54,8 +55,8 @@ class AccountPublicKeyManager {
 }
 
 extension AccountPublicKeyManager: IPublicKeyManager {
-    func usedPublicKeys(change: Bool) -> [PublicKey] {
-        storage.publicKeysWithUsedState().compactMap { ($0.used && $0.publicKey.external == !change) ? $0.publicKey : nil }
+    func usedPublicKeys(change: Bool) throws -> [PublicKey] {
+        try storage.publicKeysWithUsedState().compactMap { ($0.used && $0.publicKey.external == !change) ? $0.publicKey : nil }
     }
 
     func changePublicKey() throws -> PublicKey {
@@ -67,24 +68,24 @@ extension AccountPublicKeyManager: IPublicKeyManager {
     }
 
     func fillGap() throws {
-        let publicKeysWithUsedStates = storage.publicKeysWithUsedState()
+        let publicKeysWithUsedStates = try storage.publicKeysWithUsedState()
 
         try fillGap(publicKeysWithUsedStates: publicKeysWithUsedStates, external: true)
         try fillGap(publicKeysWithUsedStates: publicKeysWithUsedStates, external: false)
 
-        bloomFilterManager?.regenerateBloomFilter()
+        try bloomFilterManager?.regenerateBloomFilter()
     }
 
-    func addKeys(keys: [PublicKey]) {
+    func addKeys(keys: [PublicKey]) throws {
         guard !keys.isEmpty else {
             return
         }
 
-        storage.add(publicKeys: keys)
+        try storage.add(publicKeys: keys)
     }
 
-    func gapShifts() -> Bool {
-        let publicKeysWithUsedStates = storage.publicKeysWithUsedState()
+    func gapShifts() throws -> Bool {
+        let publicKeysWithUsedStates = try storage.publicKeysWithUsedState()
 
         if gapKeysCount(publicKeyResults: publicKeysWithUsedStates.filter(\.publicKey.external)) < gapLimit {
             return true
@@ -104,7 +105,7 @@ extension AccountPublicKeyManager: IPublicKeyManager {
             throw PublicKeyManager.PublicKeyManagerError.invalidPath
         }
 
-        if let publicKey = storage.publicKey(byPath: "0'/\(path)") {
+        if let publicKey = try storage.publicKey(byPath: "0'/\(path)") {
             return publicKey
         }
 
@@ -113,10 +114,10 @@ extension AccountPublicKeyManager: IPublicKeyManager {
 }
 
 extension AccountPublicKeyManager: IBloomFilterProvider {
-    func filterElements() -> [Data] {
+    func filterElements() throws -> [Data] {
         var elements = [Data]()
 
-        for publicKey in storage.publicKeys() {
+        for publicKey in try storage.publicKeys() {
             elements.append(contentsOf: restoreKeyConverter.bloomFilterElements(publicKey: publicKey))
         }
 
@@ -125,9 +126,16 @@ extension AccountPublicKeyManager: IBloomFilterProvider {
 }
 
 extension AccountPublicKeyManager {
-    public static func instance(storage: IStorage, hdWallet: IHDAccountWallet, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter) -> AccountPublicKeyManager {
+    public static func instance(storage: IStorage, hdWallet: IHDAccountWallet, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter, logger: Logger? = nil) -> AccountPublicKeyManager {
         let addressManager = AccountPublicKeyManager(storage: storage, hdWallet: hdWallet, gapLimit: gapLimit, restoreKeyConverter: restoreKeyConverter)
-        try? addressManager.fillGap()
+
+        do {
+            try addressManager.fillGap()
+        } catch {
+            // retried on the next sync (`BlockSyncer.prepareForDownload` fills the gap again)
+            logger?.storageError(error, context: ["AccountPublicKeyManager", "instance"])
+        }
+
         return addressManager
     }
 }

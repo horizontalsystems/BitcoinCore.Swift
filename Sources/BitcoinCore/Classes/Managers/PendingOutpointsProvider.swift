@@ -11,10 +11,10 @@ class PendingOutpointsProvider {
 }
 
 extension PendingOutpointsProvider: IBloomFilterProvider {
-    func filterElements() -> [Data] {
-        let hashes = storage.incomingPendingTransactionHashes()
+    func filterElements() throws -> [Data] {
+        let hashes = try storage.incomingPendingTransactionHashes()
 
-        return storage.inputs(byHashes: hashes).map {
+        return try storage.inputs(byHashes: hashes).map {
             $0.previousOutputTxHash + byteArrayLittleEndian(int: $0.previousOutputIndex)
         }
     }

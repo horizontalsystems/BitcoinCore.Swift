@@ -4,10 +4,10 @@ import GRDB
 open class GrdbStorage {
     public var dbPool: DatabasePool
 
-    public init(databaseFilePath: String) {
-        dbPool = try! DatabasePool(path: databaseFilePath)
+    public init(databaseFilePath: String) throws {
+        dbPool = try DatabasePool(path: databaseFilePath)
 
-        try? migrator.migrate(dbPool)
+        try migrator.migrate(dbPool)
     }
 
     open var migrator: DatabaseMigrator {
@@ -232,17 +232,17 @@ open class GrdbStorage {
                     self.db = db
                 }
 
-                func previousOutput(ofInput input: Input) -> Output? {
-                    try! storage._previousOutput(ofInput: input, db: db)
+                func previousOutput(ofInput input: Input) throws -> Output? {
+                    try storage._previousOutput(ofInput: input, db: db)
                 }
 
-                func outputsWithPublicKeys() -> [OutputWithPublicKey] {
-                    try! storage._outputsWithPublicKeys(db: db)
+                func outputsWithPublicKeys() throws -> [OutputWithPublicKey] {
+                    try storage._outputsWithPublicKeys(db: db)
                 }
             }
 
             let anonymousOutputStorage = AnonymousOutputStorage(storage: self, db: db)
-            let extractor = TransactionMetadataExtractor(storage: anonymousOutputStorage)
+            let extractor = try TransactionMetadataExtractor(storage: anonymousOutputStorage)
 
             try db.create(table: TransactionMetadata.databaseTableName) { t in
                 t.column(TransactionMetadata.Columns.transactionHash.name, .text).primaryKey(onConflict: .replace)
@@ -258,7 +258,7 @@ open class GrdbStorage {
                     outputs: self._outputs(transactionHash: transaction.dataHash, db: db)
                 )
 
-                extractor.extract(transaction: fullTransaction)
+                try extractor.extract(transaction: fullTransaction)
                 try fullTransaction.metaData.insert(db)
             }
 
@@ -273,7 +273,9 @@ open class GrdbStorage {
             let blockHashes = try BlockHash.fetchAll(db)
             let hashes = blockHashes.map(\.headerHash)
 
-            try Block.filter(hashes.contains(Block.Columns.headerHash)).updateAll(db, Block.Columns.partial.set(to: true))
+            for hashesChunk in hashes.chunked(into: GrdbStorage.maxQueryVariables) {
+                try Block.filter(hashesChunk.contains(Block.Columns.headerHash)).updateAll(db, Block.Columns.partial.set(to: true))
+            }
         }
 
         migrator.registerMigration("addConvertedForP2trToPublicKey") { db in
@@ -378,12 +380,20 @@ open class GrdbStorage {
         return migrator
     }
 
-    private func fullTransaction(transaction: Transaction) -> FullTransaction {
-        FullTransaction(
+    /// Defensive size for `IN (...)` lists: SQLite's bound-variable limit was 999 before 3.32 and is 32766 since,
+    /// so a chunk of this size works with any SQLite build.
+    static let maxQueryVariables = 999
+
+    private func fullTransaction(transaction: Transaction) throws -> FullTransaction {
+        try FullTransaction(
             header: transaction,
             inputs: inputs(transactionHash: transaction.dataHash),
             outputs: outputs(transactionHash: transaction.dataHash)
         )
+    }
+
+    private func _transactions(ofBlock block: Block, db: Database) throws -> [Transaction] {
+        try Transaction.filter(Transaction.Columns.blockHash == block.headerHash).fetchAll(db)
     }
 
     private func _add(transaction: FullTransaction, db: Database) throws {
@@ -485,13 +495,15 @@ extension GrdbStorage: IStorage {
     // BlockchainState
 
     public var initialRestored: Bool? {
-        try! dbPool.read { db in
-            try BlockchainState.fetchOne(db)?.initialRestored
+        get throws {
+            try dbPool.read { db in
+                try BlockchainState.fetchOne(db)?.initialRestored
+            }
         }
     }
 
-    public func set(initialRestored: Bool) {
-        _ = try! dbPool.write { db in
+    public func set(initialRestored: Bool) throws {
+        _ = try dbPool.write { db in
             let state = try BlockchainState.fetchOne(db) ?? BlockchainState()
             state.initialRestored = initialRestored
             try state.insert(db)
@@ -500,8 +512,8 @@ extension GrdbStorage: IStorage {
 
     // PeerAddress
 
-    public func leastScoreFastestPeerAddress(excludingIps: [String]) -> PeerAddress? {
-        try! dbPool.read { db in
+    public func leastScoreFastestPeerAddress(excludingIps: [String]) throws -> PeerAddress? {
+        try dbPool.read { db in
             try PeerAddress
                 .filter(!excludingIps.contains(PeerAddress.Columns.ip))
                 .order(PeerAddress.Columns.score.asc, PeerAddress.Columns.connectionTime.asc)
@@ -509,16 +521,16 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func peerAddressExist(address: String) -> Bool {
-        try! dbPool.read { db in
+    public func peerAddressExist(address: String) throws -> Bool {
+        try dbPool.read { db in
             try PeerAddress
                 .filter(PeerAddress.Columns.ip == address)
                 .fetchCount(db) > 0
         }
     }
 
-    public func save(peerAddresses: [PeerAddress]) {
-        _ = try! dbPool.write { db in
+    public func save(peerAddresses: [PeerAddress]) throws {
+        _ = try dbPool.write { db in
             for peerAddress in peerAddresses {
                 try peerAddress.insert(db)
             }
@@ -544,99 +556,115 @@ extension GrdbStorage: IStorage {
     // BlockHash
 
     public var apiBlockHashesCount: Int {
-        try! dbPool.read { db in
-            try BlockHash.filter(BlockHash.Columns.height > 0).fetchCount(db)
+        get throws {
+            try dbPool.read { db in
+                try BlockHash.filter(BlockHash.Columns.height > 0).fetchCount(db)
+            }
         }
     }
 
     public var blockchainBlockHashes: [BlockHash] {
-        try! dbPool.read { db in
-            try BlockHash.filter(BlockHash.Columns.height == 0).fetchAll(db)
+        get throws {
+            try dbPool.read { db in
+                try BlockHash.filter(BlockHash.Columns.height == 0).fetchAll(db)
+            }
         }
     }
 
     public var lastBlockchainBlockHash: BlockHash? {
-        try! dbPool.read { db in
-            try BlockHash.filter(BlockHash.Columns.height == 0).order(BlockHash.Columns.sequence.desc).fetchOne(db)
+        get throws {
+            try dbPool.read { db in
+                try BlockHash.filter(BlockHash.Columns.height == 0).order(BlockHash.Columns.sequence.desc).fetchOne(db)
+            }
         }
     }
 
     public var lastBlockHash: BlockHash? {
-        try! dbPool.read { db in
-            try BlockHash.order(BlockHash.Columns.sequence.desc).fetchOne(db)
+        get throws {
+            try dbPool.read { db in
+                try BlockHash.order(BlockHash.Columns.sequence.desc).fetchOne(db)
+            }
         }
     }
 
     public var blockHashHeaderHashes: [Data] {
-        try! dbPool.read { db in
-            let rows = try Row.fetchCursor(db, sql: "SELECT headerHash from blockHashes")
-            var hashes = [Data]()
+        get throws {
+            try dbPool.read { db in
+                let rows = try Row.fetchCursor(db, sql: "SELECT headerHash from blockHashes")
+                var hashes = [Data]()
 
-            while let row = try rows.next() {
-                hashes.append(row[0] as Data)
+                while let row = try rows.next() {
+                    hashes.append(row[0] as Data)
+                }
+
+                return hashes
             }
-
-            return hashes
         }
     }
 
     public var blockHashPublicKeys: [BlockHashPublicKey] {
-        try! dbPool.read { db in
-            try BlockHashPublicKey.fetchAll(db)
+        get throws {
+            try dbPool.read { db in
+                try BlockHashPublicKey.fetchAll(db)
+            }
         }
     }
 
-    public func blockHashHeaderHashes(except excludedHashes: [Data]) -> [Data] {
-        try! dbPool.read { db in
-            let hashesExpression = excludedHashes.map { _ in "?" }.joined(separator: ",")
-            let hashesArgs = StatementArguments(excludedHashes)
-            let rows = try Row.fetchCursor(db, sql: "SELECT headerHash from blockHashes WHERE headerHash NOT IN (\(hashesExpression))", arguments: hashesArgs)
+    public func blockHashHeaderHashes(except excludedHashes: [Data]) throws -> [Data] {
+        // Filtered in memory: a `NOT IN (...)` list cannot be split into chunks and may exceed SQLite's variable limit.
+        let excluded = Set(excludedHashes)
+
+        return try dbPool.read { db in
+            let rows = try Row.fetchCursor(db, sql: "SELECT headerHash from blockHashes")
             var hexes = [Data]()
 
             while let row = try rows.next() {
-                hexes.append(row[0] as Data)
+                let hash = row[0] as Data
+                if !excluded.contains(hash) {
+                    hexes.append(hash)
+                }
             }
 
             return hexes
         }
     }
 
-    public func blockHashesSortedBySequenceAndHeight(limit: Int) -> [BlockHash] {
-        try! dbPool.read { db in
+    public func blockHashesSortedBySequenceAndHeight(limit: Int) throws -> [BlockHash] {
+        try dbPool.read { db in
             try BlockHash.order(BlockHash.Columns.sequence.asc, BlockHash.Columns.height.asc).limit(limit).fetchAll(db)
         }
     }
 
-    public func add(blockHashes: [BlockHash]) {
-        _ = try! dbPool.write { db in
+    public func add(blockHashes: [BlockHash]) throws {
+        _ = try dbPool.write { db in
             for blockHash in blockHashes {
                 try blockHash.insert(db)
             }
         }
     }
 
-    public func add(blockHashPublicKeys: [BlockHashPublicKey]) {
-        _ = try! dbPool.write { db in
+    public func add(blockHashPublicKeys: [BlockHashPublicKey]) throws {
+        _ = try dbPool.write { db in
             for entity in blockHashPublicKeys {
                 try entity.insert(db)
             }
         }
     }
 
-    public func deleteBlockHash(byHash hash: Data) {
-        _ = try! dbPool.write { db in
+    public func deleteBlockHash(byHash hash: Data) throws {
+        _ = try dbPool.write { db in
             try BlockHash.filter(BlockHash.Columns.headerHash == hash).deleteAll(db)
         }
     }
 
-    public func deleteBlockchainBlockHashes() {
-        _ = try! dbPool.write { db in
+    public func deleteBlockchainBlockHashes() throws {
+        _ = try dbPool.write { db in
             try BlockHash.filter(BlockHash.Columns.height == 0).deleteAll(db)
         }
     }
 
-    public func deleteUselessBlocks(before height: Int) {
-        _ = try! dbPool.write { db in
+    public func deleteUselessBlocks(before height: Int) throws {
+        _ = try dbPool.write { db in
             try Block.filter(Block.Columns.height < height).filter(Block.Columns.hasTransactions == false).deleteAll(db)
         }
     }
@@ -648,85 +676,110 @@ extension GrdbStorage: IStorage {
     // Block
 
     public var blocksCount: Int {
-        try! dbPool.read { db in
-            try Block.fetchCount(db)
+        get throws {
+            try dbPool.read { db in
+                try Block.fetchCount(db)
+            }
         }
     }
 
     public var lastBlock: Block? {
-        try! dbPool.read { db in
-            try Block.order(Block.Columns.height.desc).fetchOne(db)
+        get throws {
+            try dbPool.read { db in
+                try Block.order(Block.Columns.height.desc).fetchOne(db)
+            }
         }
     }
 
-    public func blocksCount(headerHashes: [Data]) -> Int {
-        try! dbPool.read { db in
-            try Block.filter(headerHashes.contains(Block.Columns.headerHash)).fetchCount(db)
+    public func blocksCount(headerHashes: [Data]) throws -> Int {
+        let uniqueHashes = Array(Set(headerHashes))
+
+        return try dbPool.read { db in
+            var count = 0
+            for hashesChunk in uniqueHashes.chunked(into: GrdbStorage.maxQueryVariables) {
+                count += try Block.filter(hashesChunk.contains(Block.Columns.headerHash)).fetchCount(db)
+            }
+            return count
         }
     }
 
-    public func update(block: Block) {
-        _ = try! dbPool.write { db in
+    public func update(block: Block) throws {
+        _ = try dbPool.write { db in
             try block.update(db)
         }
     }
 
-    public func save(block: Block) {
-        _ = try! dbPool.write { db in
+    public func save(block: Block) throws {
+        _ = try dbPool.write { db in
             try block.insert(db)
         }
     }
 
-    public func blocks(heightGreaterThan leastHeight: Int, sortedBy sortField: Block.Columns, limit: Int) -> [Block] {
-        try! dbPool.read { db in
+    public func save(blocks: [Block]) throws {
+        try dbPool.write { db in
+            for block in blocks {
+                try block.insert(db)
+            }
+        }
+    }
+
+    public func blocks(heightGreaterThan leastHeight: Int, sortedBy sortField: Block.Columns, limit: Int) throws -> [Block] {
+        try dbPool.read { db in
             try Block.filter(Block.Columns.height > leastHeight).order(sortField.desc).limit(limit).fetchAll(db)
         }
     }
 
-    public func blocks(from startHeight: Int, to endHeight: Int, ascending: Bool) -> [Block] {
-        try! dbPool.read { db in
+    public func blocks(from startHeight: Int, to endHeight: Int, ascending: Bool) throws -> [Block] {
+        try dbPool.read { db in
             try Block.filter(Block.Columns.height >= startHeight).filter(Block.Columns.height <= endHeight).order(ascending ? Block.Columns.height.asc : Block.Columns.height.desc).fetchAll(db)
         }
     }
 
-    public func blocks(byHexes hexes: [Data]) -> [Block] {
-        try! dbPool.read { db in
-            try Block.filter(hexes.contains(Block.Columns.headerHash)).fetchAll(db)
+    public func blocks(byHexes hexes: [Data]) throws -> [Block] {
+        var seen = Set<Data>()
+        let uniqueHexes = hexes.filter { seen.insert($0).inserted }
+
+        return try dbPool.read { db in
+            var blocks = [Block]()
+            for hexesChunk in uniqueHexes.chunked(into: GrdbStorage.maxQueryVariables) {
+                try blocks.append(contentsOf: Block.filter(hexesChunk.contains(Block.Columns.headerHash)).fetchAll(db))
+            }
+            return blocks
         }
     }
 
-    public func blocks(heightGreaterThanOrEqualTo height: Int, stale: Bool) -> [Block] {
-        try! dbPool.read { db in
+    public func blocks(heightGreaterThanOrEqualTo height: Int, stale: Bool) throws -> [Block] {
+        try dbPool.read { db in
             try Block.filter((Block.Columns.stale ?? false) == stale).filter(Block.Columns.height >= height).fetchAll(db)
         }
     }
 
-    public func blocks(stale: Bool) -> [Block] {
-        try! dbPool.read { db in
+    public func blocks(stale: Bool) throws -> [Block] {
+        try dbPool.read { db in
             try Block.filter((Block.Columns.stale ?? false) == stale).fetchAll(db)
         }
     }
 
-    public func blockByHeightStalePrioritized(height: Int) -> Block? {
-        try! dbPool.read { db in
+    public func blockByHeightStalePrioritized(height: Int) throws -> Block? {
+        try dbPool.read { db in
             try Block.filter(Block.Columns.height == height).order(Block.Columns.stale.desc).fetchOne(db)
         }
     }
 
-    public func block(byHeight height: Int) -> Block? {
-        try! dbPool.read { db in
+    public func block(byHeight height: Int) throws -> Block? {
+        try dbPool.read { db in
             try Block.filter(Block.Columns.height == height).fetchOne(db)
         }
     }
 
-    public func block(byHash hash: Data) -> Block? {
-        try! dbPool.read { db in
+    public func block(byHash hash: Data) throws -> Block? {
+        try dbPool.read { db in
             try Block.filter(Block.Columns.headerHash == hash).fetchOne(db)
         }
     }
 
-    public func block(stale: Bool, sortedHeight: String) -> Block? {
-        try! dbPool.read { db in
+    public func block(stale: Bool, sortedHeight: String) throws -> Block? {
+        try dbPool.read { db in
             let order = sortedHeight == "ASC" ? Block.Columns.height.asc : Block.Columns.height.desc
             return try Block.filter((Block.Columns.stale ?? false) == stale).order(order).fetchOne(db)
         }
@@ -747,7 +800,7 @@ extension GrdbStorage: IStorage {
     public func delete(blocks: [Block]) throws {
         _ = try dbPool.write { db in
             for block in blocks {
-                for transaction in transactions(ofBlock: block) {
+                for transaction in try _transactions(ofBlock: block, db: db) {
                     try Input.filter(Input.Columns.transactionHash == transaction.dataHash).deleteAll(db)
                     try Output.filter(Output.Columns.transactionHash == transaction.dataHash).deleteAll(db)
                 }
@@ -755,7 +808,9 @@ extension GrdbStorage: IStorage {
                 try Transaction.filter(Transaction.Columns.blockHash == block.headerHash).deleteAll(db)
             }
 
-            try Block.filter(blocks.map(\.headerHash).contains(Block.Columns.headerHash)).deleteAll(db)
+            for hashesChunk in blocks.map(\.headerHash).chunked(into: GrdbStorage.maxQueryVariables) {
+                try Block.filter(hashesChunk.contains(Block.Columns.headerHash)).deleteAll(db)
+            }
         }
     }
 
@@ -765,8 +820,8 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func timestamps(from startHeight: Int, to endHeight: Int) -> [Int] {
-        try! dbPool.read { db in
+    public func timestamps(from startHeight: Int, to endHeight: Int) throws -> [Int] {
+        try dbPool.read { db in
             var timestamps = [Int]()
 
             let sql = "SELECT blocks.timestamp FROM blocks WHERE blocks.height >= \(startHeight) AND blocks.height <= \(endHeight) ORDER BY blocks.timestamp ASC"
@@ -784,33 +839,35 @@ extension GrdbStorage: IStorage {
 
     // Transaction
     public var downloadedTransactionsBestBlockHeight: Int {
-        try! dbPool.read { db in
-            let maxDownloadedHeight = try Block
-                .filter(Block.Columns.height != nil && Block.Columns.hasTransactions)
-                .order(Block.Columns.height.desc)
-                .fetchOne(db)?.height ?? 0
-            let maxDiscoveredHeight = try BlockHash
-                .order(BlockHash.Columns.height.desc)
-                .fetchOne(db)?.height ?? 0
+        get throws {
+            try dbPool.read { db in
+                let maxDownloadedHeight = try Block
+                    .filter(Block.Columns.height != nil && Block.Columns.hasTransactions)
+                    .order(Block.Columns.height.desc)
+                    .fetchOne(db)?.height ?? 0
+                let maxDiscoveredHeight = try BlockHash
+                    .order(BlockHash.Columns.height.desc)
+                    .fetchOne(db)?.height ?? 0
 
-            return max(maxDownloadedHeight, maxDiscoveredHeight)
+                return max(maxDownloadedHeight, maxDiscoveredHeight)
+            }
         }
     }
 
-    public func fullTransaction(byHash hash: Data) -> FullTransaction? {
-        try! dbPool.read { db in
+    public func fullTransaction(byHash hash: Data) throws -> FullTransaction? {
+        try dbPool.read { db in
             try Transaction.filter(Transaction.Columns.dataHash == hash).fetchOne(db)
-        }.flatMap { fullTransaction(transaction: $0) }
+        }.flatMap { try fullTransaction(transaction: $0) }
     }
 
-    public func transaction(byHash hash: Data) -> Transaction? {
-        try! dbPool.read { db in
+    public func transaction(byHash hash: Data) throws -> Transaction? {
+        try dbPool.read { db in
             try Transaction.filter(Transaction.Columns.dataHash == hash).fetchOne(db)
         }
     }
 
-    public func invalidTransaction(byHash hash: Data) -> InvalidTransaction? {
-        try! dbPool.read { db in
+    public func invalidTransaction(byHash hash: Data) throws -> InvalidTransaction? {
+        try dbPool.read { db in
             try InvalidTransaction.filter(Transaction.Columns.dataHash == hash).fetchOne(db)
         }
     }
@@ -830,8 +887,8 @@ extension GrdbStorage: IStorage {
             + " UNION ALL SELECT \(columns.joined(separator: ", ")) FROM \(Transaction.databaseTableName)"
     }
 
-    public func validOrInvalidTransaction(byUid uid: String) -> Transaction? {
-        try! dbPool.read { db in
+    public func validOrInvalidTransaction(byUid uid: String) throws -> Transaction? {
+        try dbPool.read { db in
             let transactionC = Transaction.Columns.allCases.count
 
             let adapter = ScopeAdapter([
@@ -854,8 +911,8 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func incomingPendingTransactionHashes() -> [Data] {
-        try! dbPool.read { db in
+    public func incomingPendingTransactionHashes() throws -> [Data] {
+        try dbPool.read { db in
             try Transaction
                 .filter(Transaction.Columns.blockHash == nil)
                 .filter(Transaction.Columns.isOutgoing == false)
@@ -863,8 +920,8 @@ extension GrdbStorage: IStorage {
         }.map(\.dataHash)
     }
 
-    public func incomingPendingTransactionsExist() -> Bool {
-        try! dbPool.read { db in
+    public func incomingPendingTransactionsExist() throws -> Bool {
+        try dbPool.read { db in
             try Transaction
                 .filter(Transaction.Columns.blockHash == nil)
                 .filter(Transaction.Columns.isMine == true)
@@ -873,27 +930,33 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func inputs(byHashes hashes: [Data]) -> [Input] {
-        try! dbPool.read { db in
-            try Input.filter(hashes.contains(Input.Columns.transactionHash)).fetchAll(db)
+    public func inputs(byHashes hashes: [Data]) throws -> [Input] {
+        let uniqueHashes = Array(Set(hashes))
+
+        return try dbPool.read { db in
+            var inputs = [Input]()
+            for hashesChunk in uniqueHashes.chunked(into: GrdbStorage.maxQueryVariables) {
+                try inputs.append(contentsOf: Input.filter(hashesChunk.contains(Input.Columns.transactionHash)).fetchAll(db))
+            }
+            return inputs
         }
     }
 
-    public func transactionExists(byHash hash: Data) -> Bool {
-        transaction(byHash: hash) != nil
+    public func transactionExists(byHash hash: Data) throws -> Bool {
+        try transaction(byHash: hash) != nil
     }
 
-    public func transactions(ofBlock block: Block) -> [Transaction] {
-        try! dbPool.read { db in
-            try Transaction.filter(Transaction.Columns.blockHash == block.headerHash).fetchAll(db)
+    public func transactions(ofBlock block: Block) throws -> [Transaction] {
+        try dbPool.read { db in
+            try _transactions(ofBlock: block, db: db)
         }
     }
 
-    public func transactions(hashes: [Data]) -> [Transaction] {
+    public func transactions(hashes: [Data]) throws -> [Transaction] {
         var transactions = [Transaction]()
 
-        try! dbPool.read { db in
-            for transactionHashChunks in hashes.chunked(into: 999) {
+        try dbPool.read { db in
+            for transactionHashChunks in hashes.chunked(into: GrdbStorage.maxQueryVariables) {
                 try transactions.append(contentsOf: Transaction.filter(transactionHashChunks.contains(Transaction.Columns.dataHash)).fetchAll(db))
             }
         }
@@ -901,14 +964,14 @@ extension GrdbStorage: IStorage {
         return transactions
     }
 
-    public func fullTransactions(from transactions: [Transaction]) -> [FullTransaction] {
+    public func fullTransactions(from transactions: [Transaction]) throws -> [FullTransaction] {
         var inputs = [Input]()
         var outputs = [Output]()
         var metadata = [TransactionMetadata]()
         let hashes = transactions.map(\.dataHash)
 
-        try! dbPool.read { db in
-            for transactionHashChunks in hashes.chunked(into: 999) {
+        try dbPool.read { db in
+            for transactionHashChunks in hashes.chunked(into: GrdbStorage.maxQueryVariables) {
                 try inputs.append(contentsOf: Input.filter(transactionHashChunks.contains(Input.Columns.transactionHash)).fetchAll(db))
                 try outputs.append(contentsOf: Output.filter(transactionHashChunks.contains(Output.Columns.transactionHash)).fetchAll(db))
                 try metadata.append(contentsOf: TransactionMetadata.filter(transactionHashChunks.contains(TransactionMetadata.Columns.transactionHash)).fetchAll(db))
@@ -943,36 +1006,36 @@ extension GrdbStorage: IStorage {
         return results
     }
 
-    public func descendantTransactionsFullInfo(of transactionHash: Data) -> [FullTransactionForInfo] {
-        guard let fullTransactionInfo = transactionFullInfo(byHash: transactionHash) else {
+    public func descendantTransactionsFullInfo(of transactionHash: Data) throws -> [FullTransactionForInfo] {
+        guard let fullTransactionInfo = try transactionFullInfo(byHash: transactionHash) else {
             return []
         }
 
-        return inputsUsingOutputs(withTransactionHash: transactionHash)
+        return try inputsUsingOutputs(withTransactionHash: transactionHash)
             .reduce(into: [fullTransactionInfo]) { list, input in
-                list.append(contentsOf: descendantTransactionsFullInfo(of: input.transactionHash))
+                try list.append(contentsOf: descendantTransactionsFullInfo(of: input.transactionHash))
             }
     }
 
-    public func descendantTransactions(of transactionHash: Data) -> [Transaction] {
-        guard let transaction = transaction(byHash: transactionHash) else {
+    public func descendantTransactions(of transactionHash: Data) throws -> [Transaction] {
+        guard let transaction = try transaction(byHash: transactionHash) else {
             return []
         }
 
-        return inputsUsingOutputs(withTransactionHash: transactionHash)
+        return try inputsUsingOutputs(withTransactionHash: transactionHash)
             .reduce(into: [transaction]) { list, input in
-                list.append(contentsOf: descendantTransactions(of: input.transactionHash))
+                try list.append(contentsOf: descendantTransactions(of: input.transactionHash))
             }
     }
 
-    public func newTransactions() -> [FullTransaction] {
-        try! dbPool.read { db in
+    public func newTransactions() throws -> [FullTransaction] {
+        try dbPool.read { db in
             try Transaction.filter(Transaction.Columns.status == TransactionStatus.new).fetchAll(db)
-        }.map { fullTransaction(transaction: $0) }
+        }.map { try fullTransaction(transaction: $0) }
     }
 
-    public func newTransaction(byHash hash: Data) -> Transaction? {
-        try! dbPool.read { db in
+    public func newTransaction(byHash hash: Data) throws -> Transaction? {
+        try dbPool.read { db in
             try Transaction
                 .filter(Transaction.Columns.status == TransactionStatus.new)
                 .filter(Transaction.Columns.dataHash == hash)
@@ -980,8 +1043,8 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func relayedTransactionExists(byHash hash: Data) -> Bool {
-        try! dbPool.read { db in
+    public func relayedTransactionExists(byHash hash: Data) throws -> Bool {
+        try dbPool.read { db in
             try Transaction
                 .filter(Transaction.Columns.status == TransactionStatus.relayed)
                 .filter(Transaction.Columns.dataHash == hash)
@@ -1007,14 +1070,14 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func fullInfo(forTransactions transactionsWithBlocks: [TransactionWithBlock]) -> [FullTransactionForInfo] {
+    public func fullInfo(forTransactions transactionsWithBlocks: [TransactionWithBlock]) throws -> [FullTransactionForInfo] {
         let transactionHashes: [Data] = transactionsWithBlocks.filter { $0.transaction.status != .invalid }.map(\.transaction.dataHash)
         var inputs = [InputWithPreviousOutput]()
         var outputs = [Output]()
         var metadata = [TransactionMetadata]()
 
-        try! dbPool.read { db in
-            for transactionHashChunks in transactionHashes.chunked(into: 999) {
+        try dbPool.read { db in
+            for transactionHashChunks in transactionHashes.chunked(into: GrdbStorage.maxQueryVariables) {
                 try inputs.append(contentsOf: inputsWithPreviousOutputs(transactionHashes: transactionHashChunks, db: db))
                 try outputs.append(contentsOf: Output.filter(transactionHashChunks.contains(Output.Columns.transactionHash)).fetchAll(db))
                 try metadata.append(contentsOf: TransactionMetadata.filter(transactionHashChunks.contains(TransactionMetadata.Columns.transactionHash)).fetchAll(db))
@@ -1040,10 +1103,10 @@ extension GrdbStorage: IStorage {
         return results
     }
 
-    public func transactionFullInfo(byHash hash: Data) -> FullTransactionForInfo? {
+    public func transactionFullInfo(byHash hash: Data) throws -> FullTransactionForInfo? {
         var transaction: TransactionWithBlock? = nil
 
-        try! dbPool.read { db in
+        try dbPool.read { db in
             let transactionC = Transaction.Columns.allCases.count
 
             let adapter = ScopeAdapter([
@@ -1067,13 +1130,13 @@ extension GrdbStorage: IStorage {
         guard let transactionWithBlock = transaction else {
             return nil
         }
-        return fullInfo(forTransactions: [transactionWithBlock]).first
+        return try fullInfo(forTransactions: [transactionWithBlock]).first
     }
 
-    public func validOrInvalidTransactionsFullInfo(fromTimestamp: Int?, fromOrder: Int?, descending: Bool, type: TransactionFilterType?, limit: Int?) -> [FullTransactionForInfo] {
+    public func validOrInvalidTransactionsFullInfo(fromTimestamp: Int?, fromOrder: Int?, descending: Bool, type: TransactionFilterType?, limit: Int?) throws -> [FullTransactionForInfo] {
         var transactions = [TransactionWithBlock]()
 
-        try! dbPool.read { db in
+        try dbPool.read { db in
             let transactionC = Transaction.Columns.allCases.count + 1
 
             let adapter = ScopeAdapter([
@@ -1125,7 +1188,7 @@ extension GrdbStorage: IStorage {
             }
         }
 
-        return fullInfo(forTransactions: transactions)
+        return try fullInfo(forTransactions: transactions)
     }
 
     public func moveTransactionsTo(invalidTransactions: [InvalidTransaction]) throws {
@@ -1161,14 +1224,14 @@ extension GrdbStorage: IStorage {
 
     // Inputs and Outputs
 
-    public func outputsWithPublicKeys() -> [OutputWithPublicKey] {
-        try! dbPool.read { db in
+    public func outputsWithPublicKeys() throws -> [OutputWithPublicKey] {
+        try dbPool.read { db in
             try _outputsWithPublicKeys(db: db)
         }
     }
 
-    public func unspentOutputs() -> [UnspentOutput] {
-        try! dbPool.read { db in
+    public func unspentOutputs() throws -> [UnspentOutput] {
+        try dbPool.read { db in
             let inputs = try Input.fetchAll(db)
 
             let outputC = Output.Columns.allCases.count
@@ -1210,38 +1273,38 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func inputs(transactionHash: Data) -> [Input] {
-        try! dbPool.read { db in
+    public func inputs(transactionHash: Data) throws -> [Input] {
+        try dbPool.read { db in
             try _inputs(transactionHash: transactionHash, db: db)
         }
     }
 
-    public func outputs(transactionHash: Data) -> [Output] {
-        try! dbPool.read { db in
+    public func outputs(transactionHash: Data) throws -> [Output] {
+        try dbPool.read { db in
             try _outputs(transactionHash: transactionHash, db: db)
         }
     }
 
-    public func outputsCount(transactionHash: Data) -> Int {
-        try! dbPool.read { db in
+    public func outputsCount(transactionHash: Data) throws -> Int {
+        try dbPool.read { db in
             try Output.filter(Output.Columns.transactionHash == transactionHash).fetchCount(db)
         }
     }
 
-    public func previousOutput(ofInput input: Input) -> Output? {
-        try! dbPool.read { db in
+    public func previousOutput(ofInput input: Input) throws -> Output? {
+        try dbPool.read { db in
             try _previousOutput(ofInput: input, db: db)
         }
     }
 
-    public func inputsUsingOutputs(withTransactionHash transactionHash: Data) -> [Input] {
-        try! dbPool.read { db in
+    public func inputsUsingOutputs(withTransactionHash transactionHash: Data) throws -> [Input] {
+        try dbPool.read { db in
             try Input.filter(Input.Columns.previousOutputTxHash == transactionHash).fetchAll(db)
         }
     }
 
-    public func inputsUsing(previousOutputTxHash: Data, previousOutputIndex: Int) -> [Input] {
-        try! dbPool.read { db in
+    public func inputsUsing(previousOutputTxHash: Data, previousOutputIndex: Int) throws -> [Input] {
+        try dbPool.read { db in
             try Input.filter(Input.Columns.previousOutputTxHash == previousOutputTxHash)
                 .filter(Input.Columns.previousOutputIndex == previousOutputIndex)
                 .fetchAll(db)
@@ -1249,71 +1312,71 @@ extension GrdbStorage: IStorage {
     }
 
     // SentTransaction
-    public func sentTransaction(byHash hash: Data) -> SentTransaction? {
-        try! dbPool.read { db in
+    public func sentTransaction(byHash hash: Data) throws -> SentTransaction? {
+        try dbPool.read { db in
             try SentTransaction.filter(SentTransaction.Columns.dataHash == hash).fetchOne(db)
         }
     }
 
-    public func update(sentTransaction: SentTransaction) {
-        _ = try! dbPool.write { db in
+    public func update(sentTransaction: SentTransaction) throws {
+        _ = try dbPool.write { db in
             try sentTransaction.update(db)
         }
     }
 
-    public func delete(sentTransaction: SentTransaction) {
-        _ = try! dbPool.write { db in
+    public func delete(sentTransaction: SentTransaction) throws {
+        _ = try dbPool.write { db in
             try sentTransaction.delete(db)
         }
     }
 
-    public func add(sentTransaction: SentTransaction) {
-        _ = try! dbPool.write { db in
+    public func add(sentTransaction: SentTransaction) throws {
+        _ = try dbPool.write { db in
             try sentTransaction.insert(db)
         }
     }
 
     // PublicKeys
-    public func publicKeys() -> [PublicKey] {
-        try! dbPool.read { db in
+    public func publicKeys() throws -> [PublicKey] {
+        try dbPool.read { db in
             try PublicKey.fetchAll(db)
         }
     }
 
-    public func publicKey(raw: Data) -> PublicKey? {
-        try! dbPool.read { db in
+    public func publicKey(raw: Data) throws -> PublicKey? {
+        try dbPool.read { db in
             try PublicKey.filter(PublicKey.Columns.raw == raw).fetchOne(db)
         }
     }
 
-    public func publicKey(hashP2pkh: Data) -> PublicKey? {
-        try! dbPool.read { db in
+    public func publicKey(hashP2pkh: Data) throws -> PublicKey? {
+        try dbPool.read { db in
             try PublicKey.filter(PublicKey.Columns.keyHash == hashP2pkh).fetchOne(db)
         }
     }
 
-    public func publicKey(hashP2wpkhWrappedInP2sh: Data) -> PublicKey? {
-        try! dbPool.read { db in
+    public func publicKey(hashP2wpkhWrappedInP2sh: Data) throws -> PublicKey? {
+        try dbPool.read { db in
             try PublicKey.filter(PublicKey.Columns.scriptHashForP2WPKH == hashP2wpkhWrappedInP2sh).fetchOne(db)
         }
     }
 
-    public func publicKey(convertedForP2tr: Data) -> PublicKey? {
-        try! dbPool.read { db in
+    public func publicKey(convertedForP2tr: Data) throws -> PublicKey? {
+        try dbPool.read { db in
             try PublicKey.filter(PublicKey.Columns.convertedForP2tr == convertedForP2tr).fetchOne(db)
         }
     }
 
-    public func add(publicKeys: [PublicKey]) {
-        _ = try! dbPool.write { db in
+    public func add(publicKeys: [PublicKey]) throws {
+        _ = try dbPool.write { db in
             for publicKey in publicKeys {
                 try publicKey.insert(db)
             }
         }
     }
 
-    public func publicKeysWithUsedState() -> [PublicKeyWithUsedState] {
-        try! dbPool.read { db in
+    public func publicKeysWithUsedState() throws -> [PublicKeyWithUsedState] {
+        try dbPool.read { db in
             let publicKeyC = PublicKey.Columns.allCases.count
 
             let adapter = ScopeAdapter([
@@ -1338,8 +1401,8 @@ extension GrdbStorage: IStorage {
         }
     }
 
-    public func publicKey(byPath path: String) -> PublicKey? {
-        try! dbPool.read { db in
+    public func publicKey(byPath path: String) throws -> PublicKey? {
+        try dbPool.read { db in
             try PublicKey.filter(PublicKey.Columns.path == path).fetchOne(db)
         }
     }

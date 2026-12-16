@@ -18,7 +18,7 @@ public class LegacyDifficultyAdjustmentValidator: IBlockChainedValidator {
     }
 
     public func validate(block: Block, previousBlock: Block) throws {
-        guard let firstBlock = blockValidatorHelper.previous(for: previousBlock, count: heightInterval - 1) else {
+        guard let firstBlock = try blockValidatorHelper.previous(for: previousBlock, count: heightInterval - 1) else {
             throw BitcoinCoreErrors.BlockValidation.noPreviousBlock
         }
         var timespan = previousBlock.timestamp - firstBlock.timestamp

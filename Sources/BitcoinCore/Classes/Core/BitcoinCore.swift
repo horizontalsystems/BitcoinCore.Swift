@@ -80,6 +80,7 @@ public class BitcoinCore {
 
     public var delegateQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.bitcoin-core-delegate-queue")
     public weak var delegate: BitcoinCoreDelegate?
+    let logger: Logger?
 
     init(storage: IStorage, dataProvider: IDataProvider,
          peerGroup: IPeerGroup, initialDownload: IInitialDownload, bloomFilterLoader: BloomFilterLoader, transactionSyncer: ITransactionSyncer,
@@ -88,7 +89,7 @@ public class BitcoinCore {
          transactionCreator: ITransactionCreator?, transactionFeeCalculator: ITransactionFeeCalculator?, transactionBuilder: ITransactionBuilder?, replacementTransactionBuilder: ReplacementTransactionBuilder?, dustCalculator: IDustCalculator?,
          paymentAddressParser: IPaymentAddressParser, networkMessageParser: NetworkMessageParser, networkMessageSerializer: NetworkMessageSerializer,
          syncManager: SyncManager, pluginManager: IPluginManager, watchedTransactionManager: IWatchedTransactionManager, purpose: Purpose,
-         peerManager: IPeerManager)
+         peerManager: IPeerManager, logger: Logger? = nil)
     {
         self.storage = storage
         self.dataProvider = dataProvider
@@ -116,6 +117,7 @@ public class BitcoinCore {
 
         self.purpose = purpose
         self.peerManager = peerManager
+        self.logger = logger
     }
 }
 
@@ -146,20 +148,20 @@ public extension BitcoinCore {
         syncManager.syncState
     }
 
-    func transactions(fromUid: String? = nil, type: TransactionFilterType?, descending: Bool, limit: Int? = nil) -> [TransactionInfo] {
-        dataProvider.transactions(fromUid: fromUid, type: type, descending: descending, limit: limit)
+    func transactions(fromUid: String? = nil, type: TransactionFilterType?, descending: Bool, limit: Int? = nil) throws -> [TransactionInfo] {
+        try dataProvider.transactions(fromUid: fromUid, type: type, descending: descending, limit: limit)
     }
 
-    func transaction(hash: String) -> TransactionInfo? {
-        dataProvider.transaction(hash: hash)
+    func transaction(hash: String) throws -> TransactionInfo? {
+        try dataProvider.transaction(hash: hash)
     }
 
-    func unspentOutputs(filters: UtxoFilters) -> [UnspentOutput] {
-        unspentOutputSelector.allSpendable(filters: filters)
+    func unspentOutputs(filters: UtxoFilters) throws -> [UnspentOutput] {
+        try unspentOutputSelector.allSpendable(filters: filters)
     }
 
-    func unspentOutputsInfo(filters: UtxoFilters) -> [UnspentOutputInfo] {
-        unspentOutputSelector.allSpendable(filters: filters).map {
+    func unspentOutputsInfo(filters: UtxoFilters) throws -> [UnspentOutputInfo] {
+        try unspentOutputSelector.allSpendable(filters: filters).map {
             .init(
                 outputIndex: $0.output.index,
                 transactionHash: $0.output.transactionHash,
@@ -226,7 +228,7 @@ public extension BitcoinCore {
         if params.unspentOutputs == nil, !params.utxoFilters.isEmpty {
             balance = self.balance.spendable
         } else {
-            let allSpendable = unspentOutputSelector.allSpendable(filters: params.utxoFilters)
+            let allSpendable = try unspentOutputSelector.allSpendable(filters: params.utxoFilters)
             let outputs: [UnspentOutput] = params.unspentOutputs.map { $0.outputs(from: allSpendable) } ?? allSpendable
             balance = try outputs.map(\.output.value).checkedSum()
         }
@@ -256,13 +258,13 @@ public extension BitcoinCore {
     }
 
     func receiveAddress() -> String {
-        guard let publicKey = try? publicKeyManager.receivePublicKey(),
-              let address = try? addressConverter.convert(publicKey: publicKey, type: purpose.scriptType)
-        else {
+        do {
+            let publicKey = try publicKeyManager.receivePublicKey()
+            return try addressConverter.convert(publicKey: publicKey, type: purpose.scriptType).stringValue
+        } catch {
+            logger?.errorSavedIfStorage(error, context: ["BitcoinCore", "receiveAddress"])
             return ""
         }
-
-        return address.stringValue
     }
 
     func address(from publicKey: PublicKey) throws -> Address {
@@ -277,8 +279,8 @@ public extension BitcoinCore {
         try publicKeyManager.receivePublicKey()
     }
 
-    func usedAddresses(change: Bool) -> [UsedAddress] {
-        publicKeyManager.usedPublicKeys(change: change).compactMap { pubKey in
+    func usedAddresses(change: Bool) throws -> [UsedAddress] {
+        try publicKeyManager.usedPublicKeys(change: change).compactMap { pubKey in
             let address = try? addressConverter.convert(publicKey: pubKey, type: purpose.scriptType)
             return address.map { UsedAddress(index: pubKey.index, address: $0.stringValue) }
         }
@@ -347,8 +349,8 @@ public extension BitcoinCore {
         return status
     }
 
-    internal func rawTransaction(transactionHash: String) -> String? {
-        dataProvider.rawTransaction(transactionHash: transactionHash)
+    internal func rawTransaction(transactionHash: String) throws -> String? {
+        try dataProvider.rawTransaction(transactionHash: transactionHash)
     }
 }
 

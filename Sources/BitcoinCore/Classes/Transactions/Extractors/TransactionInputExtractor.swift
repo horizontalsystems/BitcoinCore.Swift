@@ -21,9 +21,9 @@ class TransactionInputExtractor {
 }
 
 extension TransactionInputExtractor: ITransactionExtractor {
-    func extract(transaction: FullTransaction) {
+    func extract(transaction: FullTransaction) throws {
         for input in transaction.inputs {
-            if let previousOutput = storage.previousOutput(ofInput: input) {
+            if let previousOutput = try storage.previousOutput(ofInput: input) {
                 input.address = previousOutput.address
                 input.lockingScriptPayload = previousOutput.lockingScriptPayload
                 continue

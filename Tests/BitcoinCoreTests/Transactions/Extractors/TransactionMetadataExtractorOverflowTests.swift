@@ -19,10 +19,10 @@ final class TransactionMetadataExtractorOverflowTests: XCTestCase {
         return FullTransaction(header: Transaction(version: 1, lockTime: 0), inputs: [input], outputs: outputs)
     }
 
-    func testIncomingTransactionIsInterpreted() {
+    func testIncomingTransactionIsInterpreted() throws {
         let transaction = transaction(outputs: [(value: 1000, mine: true), (value: 500, mine: false)])
 
-        TransactionMetadataExtractor(storage: EmptyOutputStorage()).extract(transaction: transaction)
+        try TransactionMetadataExtractor(storage: EmptyOutputStorage()).extract(transaction: transaction)
 
         XCTAssertTrue(transaction.header.isMine)
         XCTAssertFalse(transaction.header.isOutgoing)
@@ -31,20 +31,20 @@ final class TransactionMetadataExtractorOverflowTests: XCTestCase {
         XCTAssertNil(transaction.metaData.fee)
     }
 
-    func testOutputSumOverflowDoesNotTrapAndLeavesTransactionUninterpreted() {
+    func testOutputSumOverflowDoesNotTrapAndLeavesTransactionUninterpreted() throws {
         let transaction = transaction(outputs: [(value: Int.max, mine: true), (value: 1, mine: false)])
 
-        TransactionMetadataExtractor(storage: EmptyOutputStorage()).extract(transaction: transaction)
+        try TransactionMetadataExtractor(storage: EmptyOutputStorage()).extract(transaction: transaction)
 
         XCTAssertFalse(transaction.header.isMine)
         XCTAssertFalse(transaction.header.isOutgoing)
         XCTAssertEqual(transaction.metaData.amount, 0)
     }
 
-    func testMyOutputsSumOverflowDoesNotTrap() {
+    func testMyOutputsSumOverflowDoesNotTrap() throws {
         let transaction = transaction(outputs: [(value: Int.max, mine: true), (value: Int.max, mine: true)])
 
-        TransactionMetadataExtractor(storage: EmptyOutputStorage()).extract(transaction: transaction)
+        try TransactionMetadataExtractor(storage: EmptyOutputStorage()).extract(transaction: transaction)
 
         XCTAssertFalse(transaction.header.isMine)
     }

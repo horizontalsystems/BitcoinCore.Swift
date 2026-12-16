@@ -37,10 +37,10 @@ class PendingTransactionProcessor {
     }
 
     private func resolveConflicts(transaction: FullTransaction, updated: inout [Transaction]) throws {
-        let conflictingTransactions = conflictsResolver.transactionsConflicting(withPendingTransaction: transaction)
+        let conflictingTransactions = try conflictsResolver.transactionsConflicting(withPendingTransaction: transaction)
 
         for conflictingTransaction in conflictingTransactions {
-            for descendantTransaction in storage.descendantTransactions(of: conflictingTransaction.dataHash) {
+            for descendantTransaction in try storage.descendantTransactions(of: conflictingTransaction.dataHash) {
                 descendantTransaction.conflictingTxHash = transaction.header.dataHash
                 try storage.update(transaction: descendantTransaction)
                 updated.append(descendantTransaction)
@@ -63,13 +63,13 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
                     continue
                 }
 
-                let invalidTransaction = storage.invalidTransaction(byHash: transaction.header.dataHash)
+                let invalidTransaction = try storage.invalidTransaction(byHash: transaction.header.dataHash)
                 if invalidTransaction != nil {
                     // if some peer send us transaction after it's invalidated, we must ignore it
                     continue
                 }
 
-                if let existingTransaction = storage.transaction(byHash: transaction.header.dataHash) {
+                if let existingTransaction = try storage.transaction(byHash: transaction.header.dataHash) {
                     try resolveConflicts(transaction: transaction, updated: &updated)
 
                     if existingTransaction.status == .relayed {
@@ -86,13 +86,13 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
                 }
 
                 relay(transaction: transaction.header, order: index)
-                extractor.extract(transaction: transaction)
+                try extractor.extract(transaction: transaction)
                 transactionListener?.onReceive(transaction: transaction)
 
                 guard transaction.header.isMine else {
                     notMineTransactions.insert(transaction.header.dataHash)
 
-                    for tx in conflictsResolver.incomingPendingTransactionsConflicting(with: transaction) {
+                    for tx in try conflictsResolver.incomingPendingTransactionsConflicting(with: transaction) {
                         // Former incoming transaction is conflicting with current transaction
                         tx.conflictingTxHash = transaction.header.dataHash
                         try storage.update(transaction: tx)
@@ -114,7 +114,7 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
                 if !skipCheckBloomFilter {
                     needToUpdateBloomFilter = needToUpdateBloomFilter ||
                         needToCheckDoubleSpend ||
-                        publicKeyManager.gapShifts() ||
+                        gapShiftsOrUnknown() ||
                         irregularOutputFinder.hasIrregularOutput(outputs: transaction.outputs)
                 }
             }
@@ -130,17 +130,27 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
     }
 
     func processCreated(transaction: FullTransaction) throws {
-        guard storage.transaction(byHash: transaction.header.dataHash) == nil else {
+        guard try storage.transaction(byHash: transaction.header.dataHash) == nil else {
             throw TransactionCreator.CreationError.transactionAlreadyExists
         }
 
-        extractor.extract(transaction: transaction)
+        try extractor.extract(transaction: transaction)
         logger.debug("Saving in storage", context: ["Send", transaction.uid], save: true)
         try storage.add(transaction: transaction)
         listener?.onUpdate(updated: [], inserted: [transaction.header], inBlock: nil)
 
         if irregularOutputFinder.hasIrregularOutput(outputs: transaction.outputs) {
             throw BloomFilterManager.BloomFilterExpired()
+        }
+    }
+
+    /// The transaction is already stored: if the gap cannot be read, the filter is taken as expired.
+    private func gapShiftsOrUnknown() -> Bool {
+        do {
+            return try publicKeyManager.gapShifts()
+        } catch {
+            logger.storageError(error, context: ["PendingTransactionProcessor", "gapShifts"])
+            return true
         }
     }
 }

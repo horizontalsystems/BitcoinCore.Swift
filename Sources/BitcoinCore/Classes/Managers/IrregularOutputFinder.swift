@@ -39,12 +39,12 @@ extension IrregularOutputFinder: IIrregularOutputFinder {
 }
 
 extension IrregularOutputFinder: IBloomFilterProvider {
-    func filterElements() -> [Data] {
+    func filterElements() throws -> [Data] {
         var elements = [Data]()
 
-        var outputs = storage.outputsWithPublicKeys().filter { irregularScriptTypes.contains($0.output.scriptType) }
+        var outputs = try storage.outputsWithPublicKeys().filter { irregularScriptTypes.contains($0.output.scriptType) }
 
-        if let bestBlockHeight = storage.lastBlock?.height {
+        if let bestBlockHeight = try storage.lastBlock?.height {
             outputs = outputs.filter {
                 self.needToSetToBloomFilter(output: $0, bestBlockHeight: bestBlockHeight)
             }

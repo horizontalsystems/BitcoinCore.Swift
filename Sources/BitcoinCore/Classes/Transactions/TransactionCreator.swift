@@ -29,7 +29,13 @@ class TransactionCreator {
             try transactionProcessor.processCreated(transaction: transaction)
         } catch _ as BloomFilterManager.BloomFilterExpired {
             logger.debug("Forcing bloom filter regeneration", context: ["Send", transaction.uid], save: true)
-            bloomFilterManager.regenerateBloomFilter()
+
+            // the transaction is already stored: a failed regeneration must not fail the send
+            do {
+                try bloomFilterManager.regenerateBloomFilter()
+            } catch {
+                logger.storageError(error, context: ["Send", "regenerateBloomFilter"])
+            }
         }
 
         transactionSender.send(pendingTransaction: transaction)

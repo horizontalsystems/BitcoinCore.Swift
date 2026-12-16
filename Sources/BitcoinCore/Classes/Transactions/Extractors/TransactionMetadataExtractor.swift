@@ -2,8 +2,8 @@ class TransactionMetadataExtractor {
     private let myOutputsCache: IOutputsCache
     private let storage: IOutputStorage
 
-    init(storage: IOutputStorage) {
-        myOutputsCache = MyOutputsCache.instance(storage: storage)
+    init(storage: IOutputStorage) throws {
+        myOutputsCache = try MyOutputsCache.instance(storage: storage)
         self.storage = storage
     }
 }
@@ -13,7 +13,7 @@ extension TransactionMetadataExtractor: ITransactionExtractor {
     // overflows, the transaction can't be interpreted and `extract` returns before setting anything (`isMine` stays
     // false, so the processors ignore it). There is deliberately no coin-supply limit here: the kit is shared by coins
     // with different supplies.
-    func extract(transaction: FullTransaction) {
+    func extract(transaction: FullTransaction) throws {
         var myInputsTotalValue = 0
         var myOutputsTotalValue = 0
         var myChangeOutputsTotalValue = 0
@@ -66,7 +66,7 @@ extension TransactionMetadataExtractor: ITransactionExtractor {
             var inputsTotalValue = 0
             var allInputsHaveValue = true
             for input in transaction.inputs {
-                if let previousOutput = storage.previousOutput(ofInput: input) {
+                if let previousOutput = try storage.previousOutput(ofInput: input) {
                     guard let sum = Self.add(inputsTotalValue, previousOutput.value) else { return }
                     inputsTotalValue = sum
                 } else {

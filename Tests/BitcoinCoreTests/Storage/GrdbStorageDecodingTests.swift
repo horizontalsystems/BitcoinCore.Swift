@@ -21,7 +21,7 @@ final class GrdbStorageDecodingTests: XCTestCase {
 
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("BitcoinCoreTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        storage = GrdbStorage(databaseFilePath: directory.appendingPathComponent("storage.sqlite").path)
+        storage = try GrdbStorage(databaseFilePath: directory.appendingPathComponent("storage.sqlite").path)
     }
 
     override func tearDownWithError() throws {
@@ -112,7 +112,7 @@ final class GrdbStorageDecodingTests: XCTestCase {
         try execute(sql, [Data([0x51]), 0, transactionHash, nil as Int?])
         try execute(sql, [Data([0x51]), 1, transactionHash, 42])
 
-        let outputs = storage.outputs(transactionHash: transactionHash).sorted { $0.index < $1.index }
+        let outputs = try storage.outputs(transactionHash: transactionHash).sorted { $0.index < $1.index }
         XCTAssertEqual(outputs.count, 2)
         for output in outputs {
             XCTAssertFalse(output.changeOutput)
@@ -127,7 +127,7 @@ final class GrdbStorageDecodingTests: XCTestCase {
         // `type` is left at its column default of 0, which is not a valid `TransactionType`
         try execute("INSERT INTO \(TransactionMetadata.databaseTableName) (transactionHash) VALUES (?)", [transactionHash])
 
-        let infos = storage.validOrInvalidTransactionsFullInfo(fromTimestamp: nil, fromOrder: nil, descending: true, type: nil, limit: nil)
+        let infos = try storage.validOrInvalidTransactionsFullInfo(fromTimestamp: nil, fromOrder: nil, descending: true, type: nil, limit: nil)
         XCTAssertEqual(infos.count, 3)
 
         let info = try XCTUnwrap(infos.first { $0.transactionWithBlock.transaction.dataHash == transactionHash })

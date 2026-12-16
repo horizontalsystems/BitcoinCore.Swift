@@ -30,6 +30,8 @@ public class InitialBlockDownload {
     private var _blockHashesSyncedStates = [String: Bool]()
     private var _syncedPeers = [IPeer]()
     private var _syncPeer: IPeer?
+    // the last downloaded best block height read successfully; the fallback when a read fails
+    private var _lastLocalDownloadedBestBlockHeight: Int32?
 
     private var syncedStates: [String: Bool] {
         get { lock.locked { _syncedStates } }
@@ -42,7 +44,11 @@ public class InitialBlockDownload {
     }
 
     private var selectNewPeer = false
+    // peersQueue only
+    private var blockHashesSaveFailed = false
     private let peersQueue: DispatchQueue
+    private let storageErrorRetry: StorageErrorRetry
+    private let checkpointHeight: Int32
     private let logger: Logger?
 
     public var syncedPeers: [IPeer] {
@@ -57,12 +63,14 @@ public class InitialBlockDownload {
 
     init(blockSyncer: IBlockSyncer, peerManager: IPeerManager, merkleBlockValidator: IMerkleBlockValidator,
          peersQueue: DispatchQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.initial-block-download", qos: .userInitiated),
-         logger: Logger? = nil)
+         checkpointHeight: Int = 0, logger: Logger? = nil)
     {
+        self.checkpointHeight = Int32(clamping: checkpointHeight)
         self.blockSyncer = blockSyncer
         self.peerManager = peerManager
         self.merkleBlockValidator = merkleBlockValidator
         self.peersQueue = peersQueue
+        storageErrorRetry = StorageErrorRetry(queue: peersQueue)
         self.logger = logger
         resetRequiredDownloadSpeed()
     }
@@ -79,6 +87,18 @@ public class InitialBlockDownload {
         blockHashesSyncedStates[peer.host] ?? false
     }
 
+    /// Every change of the sync peer goes through here (on peersQueue), so a pending block-hash save failure never carries over to another peer.
+    private func set(syncPeer peer: IPeer?) {
+        syncPeer = peer
+        blockHashesSaveFailed = false
+    }
+
+    private func localDownloadedBestBlockHeight() throws -> Int32 {
+        let height = try blockSyncer.localDownloadedBestBlockHeight
+        lock.locked { _lastLocalDownloadedBestBlockHeight = height }
+        return height
+    }
+
     private func assignNextSyncPeer() {
         guard syncPeer == nil else {
             return
@@ -91,13 +111,37 @@ public class InitialBlockDownload {
 
         if let peer = nonSyncedPeers.first(where: { $0.ready }) {
             logger?.debug("Setting sync peer to \(peer.logName)")
-            syncPeer = peer
+            set(syncPeer: peer)
             blockSyncer.downloadStarted()
             downloadBlockchain()
         }
     }
 
     private func downloadBlockchain() {
+        do {
+            try _downloadBlockchain()
+        } catch {
+            logger?.storageError(error, context: ["InitialBlockDownload", "downloadBlockchain"])
+            pauseAfterStorageError()
+        }
+    }
+
+    /// A local storage error is not the peer's fault: the peer stays connected and is only dropped as sync peer.
+    /// Nothing else re-assigns a sync peer while the peers stay connected, so a retry is scheduled, backing off while the error persists.
+    /// Called on peersQueue, with no task of this class running on the sync peer.
+    private func pauseAfterStorageError() {
+        set(syncPeer: nil)
+        storageErrorRetry.schedule { [weak self] in
+            // after stop there is nothing to sync with, and assignNextSyncPeer would report all peers synced
+            guard let self, !peerManager.connected.isEmpty else {
+                return
+            }
+
+            assignNextSyncPeer()
+        }
+    }
+
+    private func _downloadBlockchain() throws {
         guard let syncPeer, syncPeer.ready else {
             return
         }
@@ -105,12 +149,28 @@ public class InitialBlockDownload {
         if selectNewPeer {
             selectNewPeer = false
             blockSyncer.downloadCompleted()
-            self.syncPeer = nil
+            set(syncPeer: nil)
             assignNextSyncPeer()
             return
         }
 
-        let blockHashes = blockSyncer.getBlockHashes(limit: 500)
+        if blockHashesSaveFailed {
+            // the last GetBlockHashesTask result could not be stored; asking again would only repeat it
+            pauseAfterStorageError()
+            return
+        }
+
+        // Every storage read happens before any task is added, so a read error never leaves a task running on the peer.
+        let blockHashes = try blockSyncer.getBlockHashes(limit: 500)
+
+        var blockHashesTask: GetBlockHashesTask?
+        if !blockHashesSyncedState(syncPeer) {
+            let blockLocatorHashes = try blockSyncer.getBlockLocatorHashes(peerLastBlockHeight: syncPeer.announcedLastBlockHeight)
+            let expectedHashesMinCount = try max(syncPeer.announcedLastBlockHeight - blockSyncer.localKnownBestBlockHeight, 0)
+
+            blockHashesTask = GetBlockHashesTask(hashes: blockLocatorHashes, expectedHashesMinCount: expectedHashesMinCount)
+        }
+
         if blockHashes.isEmpty {
             syncedStates[syncPeer.host] = blockHashesSyncedStates[syncPeer.host]
         } else {
@@ -120,15 +180,13 @@ public class InitialBlockDownload {
             ))
         }
 
-        if !blockHashesSyncedState(syncPeer) {
-            let blockLocatorHashes = blockSyncer.getBlockLocatorHashes(peerLastBlockHeight: syncPeer.announcedLastBlockHeight)
-            let expectedHashesMinCount = max(syncPeer.announcedLastBlockHeight - blockSyncer.localKnownBestBlockHeight, 0)
-
-            syncPeer.add(task: GetBlockHashesTask(hashes: blockLocatorHashes, expectedHashesMinCount: expectedHashesMinCount))
+        if let blockHashesTask {
+            syncPeer.add(task: blockHashesTask)
         }
 
         if syncedState(syncPeer) {
-            self.syncPeer = nil
+            storageErrorRetry.reset()
+            set(syncPeer: nil)
             setPeerSynced(syncPeer)
             blockSyncer.downloadCompleted()
             syncPeer.sendMempoolMessage()
@@ -155,11 +213,15 @@ public class InitialBlockDownload {
 
         subject.send(.onPeerSynced(peer: peer))
 
-        if blockSyncer.localDownloadedBestBlockHeight >= peer.announcedLastBlockHeight {
-            // Some peers fail to send InventoryMessage within expected time
-            // and become 'synced' in InitialBlockDownload without sending all of their blocks.
-            // In such case, we assume not all blocks are downloaded
-            listener?.blocksSyncFinished()
+        do {
+            if try localDownloadedBestBlockHeight() >= peer.announcedLastBlockHeight {
+                // Some peers fail to send InventoryMessage within expected time
+                // and become 'synced' in InitialBlockDownload without sending all of their blocks.
+                // In such case, we assume not all blocks are downloaded
+                listener?.blocksSyncFinished()
+            }
+        } catch {
+            logger?.storageError(error, context: ["InitialBlockDownload", "setPeerSynced"])
         }
     }
 
@@ -219,7 +281,22 @@ extension InitialBlockDownload: IPeerTaskHandler {
                     self.blockHashesSyncedStates[peer.host] = true
                 }
             } else {
-                blockSyncer.add(blockHashes: t.blockHashes)
+                do {
+                    try blockSyncer.add(blockHashes: t.blockHashes)
+
+                    peersQueue.async {
+                        self.storageErrorRetry.reset()
+                    }
+                } catch {
+                    logger?.storageError(error, context: ["InitialBlockDownload", "handleCompletedTask"])
+
+                    // the peer stays connected; the next downloadBlockchain round, when the peer is ready, pauses and retries later
+                    peersQueue.async {
+                        if peer.equalTo(self.syncPeer) {
+                            self.blockHashesSaveFailed = true
+                        }
+                    }
+                }
             }
             return true
         case is GetMerkleBlocksTask:
@@ -239,7 +316,15 @@ extension InitialBlockDownload {
     private func onStop() {}
 
     private func onPeerCreate(peer: IPeer) {
-        peer.localBestBlockHeight = blockSyncer.localDownloadedBestBlockHeight
+        do {
+            peer.localBestBlockHeight = try localDownloadedBestBlockHeight()
+        } catch {
+            logger?.storageError(error, context: ["InitialBlockDownload", "onPeerCreate"])
+            // The last height read successfully, else the checkpoint height: the checkpoint block is always stored, so it is a lower bound.
+            // The peer-is-behind check keeps working, and no peer is rejected (and penalised) for a local error.
+            let lastHeight = lock.locked { _lastLocalDownloadedBestBlockHeight }
+            peer.localBestBlockHeight = lastHeight ?? checkpointHeight
+        }
     }
 
     private func onPeerConnect(peer: IPeer) {
@@ -270,7 +355,7 @@ extension InitialBlockDownload {
             self.blockHashesSyncedStates.removeValue(forKey: peer.host)
 
             if peer.equalTo(self.syncPeer) {
-                self.syncPeer = nil
+                self.set(syncPeer: nil)
                 self.blockSyncer.downloadFailed()
                 self.assignNextSyncPeer()
             }

@@ -17,8 +17,8 @@ public protocol IDifficultyEncoder {
 }
 
 public protocol IBlockValidatorHelper {
-    func previous(for block: Block, count: Int) -> Block?
-    func previousWindow(for block: Block, count: Int) -> [Block]?
+    func previous(for block: Block, count: Int) throws -> Block?
+    func previousWindow(for block: Block, count: Int) throws -> [Block]?
 }
 
 public protocol IBlockValidator: AnyObject {
@@ -54,105 +54,108 @@ protocol IPeerAddressManager: AnyObject {
 }
 
 protocol IApiSyncStateManager: AnyObject {
-    var restored: Bool { get set }
+    func restored() throws -> Bool
+    func setRestored(_ value: Bool) throws
 }
 
 public protocol IOutputStorage {
-    func previousOutput(ofInput: Input) -> Output?
-    func outputsWithPublicKeys() -> [OutputWithPublicKey]
+    func previousOutput(ofInput: Input) throws -> Output?
+    func outputsWithPublicKeys() throws -> [OutputWithPublicKey]
 }
 
 public protocol IStorage: IOutputStorage {
-    var initialRestored: Bool? { get }
-    func set(initialRestored: Bool)
+    var initialRestored: Bool? { get throws }
+    func set(initialRestored: Bool) throws
 
-    func leastScoreFastestPeerAddress(excludingIps: [String]) -> PeerAddress?
-    func peerAddressExist(address: String) -> Bool
-    func save(peerAddresses: [PeerAddress])
+    func leastScoreFastestPeerAddress(excludingIps: [String]) throws -> PeerAddress?
+    func peerAddressExist(address: String) throws -> Bool
+    func save(peerAddresses: [PeerAddress]) throws
     func deletePeerAddress(byIp ip: String) throws
     func set(connectionTime: Double, toPeerAddress: String) throws
 
-    var apiBlockHashesCount: Int { get }
-    var blockchainBlockHashes: [BlockHash] { get }
-    var lastBlockchainBlockHash: BlockHash? { get }
-    func blockHashHeaderHashes(except: [Data]) -> [Data]
-    var blockHashHeaderHashes: [Data] { get }
-    var lastBlockHash: BlockHash? { get }
-    var blockHashPublicKeys: [BlockHashPublicKey] { get }
-    func blockHashesSortedBySequenceAndHeight(limit: Int) -> [BlockHash]
-    func add(blockHashes: [BlockHash])
-    func add(blockHashPublicKeys: [BlockHashPublicKey])
-    func deleteBlockHash(byHash: Data)
-    func deleteBlockchainBlockHashes()
-    func deleteUselessBlocks(before: Int)
+    var apiBlockHashesCount: Int { get throws }
+    var blockchainBlockHashes: [BlockHash] { get throws }
+    var lastBlockchainBlockHash: BlockHash? { get throws }
+    func blockHashHeaderHashes(except: [Data]) throws -> [Data]
+    var blockHashHeaderHashes: [Data] { get throws }
+    var lastBlockHash: BlockHash? { get throws }
+    var blockHashPublicKeys: [BlockHashPublicKey] { get throws }
+    func blockHashesSortedBySequenceAndHeight(limit: Int) throws -> [BlockHash]
+    func add(blockHashes: [BlockHash]) throws
+    func add(blockHashPublicKeys: [BlockHashPublicKey]) throws
+    func deleteBlockHash(byHash: Data) throws
+    func deleteBlockchainBlockHashes() throws
+    func deleteUselessBlocks(before: Int) throws
     func releaseMemory()
 
-    var blocksCount: Int { get }
-    var lastBlock: Block? { get }
-    var downloadedTransactionsBestBlockHeight: Int { get }
-    func blocksCount(headerHashes: [Data]) -> Int
-    func update(block: Block)
-    func save(block: Block)
-    func blocks(heightGreaterThan: Int, sortedBy: Block.Columns, limit: Int) -> [Block]
-    func blocks(from startHeight: Int, to endHeight: Int, ascending: Bool) -> [Block]
-    func blocks(byHexes: [Data]) -> [Block]
-    func blocks(heightGreaterThanOrEqualTo: Int, stale: Bool) -> [Block]
-    func blocks(stale: Bool) -> [Block]
-    func blockByHeightStalePrioritized(height: Int) -> Block?
-    func block(byHeight: Int) -> Block?
-    func block(byHash: Data) -> Block?
-    func block(stale: Bool, sortedHeight: String) -> Block?
+    var blocksCount: Int { get throws }
+    var lastBlock: Block? { get throws }
+    var downloadedTransactionsBestBlockHeight: Int { get throws }
+    func blocksCount(headerHashes: [Data]) throws -> Int
+    func update(block: Block) throws
+    func save(block: Block) throws
+    /// Inserts the blocks in one transaction: all or none are stored
+    func save(blocks: [Block]) throws
+    func blocks(heightGreaterThan: Int, sortedBy: Block.Columns, limit: Int) throws -> [Block]
+    func blocks(from startHeight: Int, to endHeight: Int, ascending: Bool) throws -> [Block]
+    func blocks(byHexes: [Data]) throws -> [Block]
+    func blocks(heightGreaterThanOrEqualTo: Int, stale: Bool) throws -> [Block]
+    func blocks(stale: Bool) throws -> [Block]
+    func blockByHeightStalePrioritized(height: Int) throws -> Block?
+    func block(byHeight: Int) throws -> Block?
+    func block(byHash: Data) throws -> Block?
+    func block(stale: Bool, sortedHeight: String) throws -> Block?
     func add(block: Block) throws
     func setBlockPartial(hash: Data) throws
     func delete(blocks: [Block]) throws
     func unstaleAllBlocks() throws
-    func timestamps(from startHeight: Int, to endHeight: Int) -> [Int]
+    func timestamps(from startHeight: Int, to endHeight: Int) throws -> [Int]
 
-    func transactionExists(byHash: Data) -> Bool
-    func fullTransaction(byHash hash: Data) -> FullTransaction?
-    func transaction(byHash: Data) -> Transaction?
-    func invalidTransaction(byHash: Data) -> InvalidTransaction?
-    func validOrInvalidTransaction(byUid: String) -> Transaction?
-    func incomingPendingTransactionHashes() -> [Data]
-    func incomingPendingTransactionsExist() -> Bool
-    func inputs(byHashes hashes: [Data]) -> [Input]
-    func transactions(ofBlock: Block) -> [Transaction]
-    func transactions(hashes: [Data]) -> [Transaction]
-    func fullTransactions(from: [Transaction]) -> [FullTransaction]
-    func descendantTransactionsFullInfo(of transactionHash: Data) -> [FullTransactionForInfo]
-    func descendantTransactions(of transactionHash: Data) -> [Transaction]
-    func newTransactions() -> [FullTransaction]
-    func newTransaction(byHash: Data) -> Transaction?
-    func relayedTransactionExists(byHash: Data) -> Bool
+    func transactionExists(byHash: Data) throws -> Bool
+    func fullTransaction(byHash hash: Data) throws -> FullTransaction?
+    func transaction(byHash: Data) throws -> Transaction?
+    func invalidTransaction(byHash: Data) throws -> InvalidTransaction?
+    func validOrInvalidTransaction(byUid: String) throws -> Transaction?
+    func incomingPendingTransactionHashes() throws -> [Data]
+    func incomingPendingTransactionsExist() throws -> Bool
+    func inputs(byHashes hashes: [Data]) throws -> [Input]
+    func transactions(ofBlock: Block) throws -> [Transaction]
+    func transactions(hashes: [Data]) throws -> [Transaction]
+    func fullTransactions(from: [Transaction]) throws -> [FullTransaction]
+    func descendantTransactionsFullInfo(of transactionHash: Data) throws -> [FullTransactionForInfo]
+    func descendantTransactions(of transactionHash: Data) throws -> [Transaction]
+    func newTransactions() throws -> [FullTransaction]
+    func newTransaction(byHash: Data) throws -> Transaction?
+    func relayedTransactionExists(byHash: Data) throws -> Bool
     func add(transaction: FullTransaction) throws
     func update(transaction: FullTransaction) throws
     func update(transaction: Transaction) throws
-    func fullInfo(forTransactions: [TransactionWithBlock]) -> [FullTransactionForInfo]
-    func validOrInvalidTransactionsFullInfo(fromTimestamp: Int?, fromOrder: Int?, descending: Bool, type: TransactionFilterType?, limit: Int?) -> [FullTransactionForInfo]
-    func transactionFullInfo(byHash hash: Data) -> FullTransactionForInfo?
+    func fullInfo(forTransactions: [TransactionWithBlock]) throws -> [FullTransactionForInfo]
+    func validOrInvalidTransactionsFullInfo(fromTimestamp: Int?, fromOrder: Int?, descending: Bool, type: TransactionFilterType?, limit: Int?) throws -> [FullTransactionForInfo]
+    func transactionFullInfo(byHash hash: Data) throws -> FullTransactionForInfo?
     func moveTransactionsTo(invalidTransactions: [InvalidTransaction]) throws
     func move(invalidTransaction: InvalidTransaction, toTransactions: FullTransaction) throws
 
-    func unspentOutputs() -> [UnspentOutput]
-    func inputs(transactionHash: Data) -> [Input]
-    func outputs(transactionHash: Data) -> [Output]
-    func outputsCount(transactionHash: Data) -> Int
-    func inputsUsingOutputs(withTransactionHash: Data) -> [Input]
-    func inputsUsing(previousOutputTxHash: Data, previousOutputIndex: Int) -> [Input]
+    func unspentOutputs() throws -> [UnspentOutput]
+    func inputs(transactionHash: Data) throws -> [Input]
+    func outputs(transactionHash: Data) throws -> [Output]
+    func outputsCount(transactionHash: Data) throws -> Int
+    func inputsUsingOutputs(withTransactionHash: Data) throws -> [Input]
+    func inputsUsing(previousOutputTxHash: Data, previousOutputIndex: Int) throws -> [Input]
 
-    func sentTransaction(byHash: Data) -> SentTransaction?
-    func update(sentTransaction: SentTransaction)
-    func delete(sentTransaction: SentTransaction)
-    func add(sentTransaction: SentTransaction)
+    func sentTransaction(byHash: Data) throws -> SentTransaction?
+    func update(sentTransaction: SentTransaction) throws
+    func delete(sentTransaction: SentTransaction) throws
+    func add(sentTransaction: SentTransaction) throws
 
-    func publicKeys() -> [PublicKey]
-    func publicKey(raw: Data) -> PublicKey?
-    func publicKey(hashP2pkh: Data) -> PublicKey?
-    func publicKey(hashP2wpkhWrappedInP2sh: Data) -> PublicKey?
-    func publicKey(convertedForP2tr: Data) -> PublicKey?
-    func add(publicKeys: [PublicKey])
-    func publicKeysWithUsedState() -> [PublicKeyWithUsedState]
-    func publicKey(byPath: String) -> PublicKey?
+    func publicKeys() throws -> [PublicKey]
+    func publicKey(raw: Data) throws -> PublicKey?
+    func publicKey(hashP2pkh: Data) throws -> PublicKey?
+    func publicKey(hashP2wpkhWrappedInP2sh: Data) throws -> PublicKey?
+    func publicKey(convertedForP2tr: Data) throws -> PublicKey?
+    func add(publicKeys: [PublicKey]) throws
+    func publicKeysWithUsedState() throws -> [PublicKeyWithUsedState]
+    func publicKey(byPath: String) throws -> PublicKey?
 }
 
 public protocol IRestoreKeyConverter {
@@ -161,12 +164,12 @@ public protocol IRestoreKeyConverter {
 }
 
 public protocol IPublicKeyManager {
-    func usedPublicKeys(change: Bool) -> [PublicKey]
+    func usedPublicKeys(change: Bool) throws -> [PublicKey]
     func changePublicKey() throws -> PublicKey
     func receivePublicKey() throws -> PublicKey
     func fillGap() throws
-    func addKeys(keys: [PublicKey])
-    func gapShifts() -> Bool
+    func addKeys(keys: [PublicKey]) throws
+    func gapShifts() throws -> Bool
     func publicKey(byPath: String) throws -> PublicKey
 }
 
@@ -177,7 +180,7 @@ public protocol IBloomFilterManagerDelegate: AnyObject {
 public protocol IBloomFilterManager: AnyObject {
     var delegate: IBloomFilterManagerDelegate? { get set }
     var bloomFilter: BloomFilter? { get }
-    func regenerateBloomFilter()
+    func regenerateBloomFilter() throws
 }
 
 public protocol IPeerGroup: AnyObject {
@@ -299,7 +302,7 @@ protocol ISyncManager {
 
 protocol IApiSyncer {
     var listener: IApiSyncerListener? { get set }
-    var willSync: Bool { get }
+    var willSync: Bool { get throws }
     func sync()
     func terminate()
 }
@@ -340,14 +343,14 @@ protocol IOutputsCache: AnyObject {
 }
 
 protocol ITransactionInvalidator {
-    func invalidate(transaction: Transaction)
+    func invalidate(transaction: Transaction) throws
 }
 
 protocol ITransactionConflictsResolver {
-    func transactionsConflicting(withInblockTransaction transaction: FullTransaction) -> [Transaction]
-    func transactionsConflicting(withPendingTransaction transaction: FullTransaction) -> [Transaction]
-    func incomingPendingTransactionsConflicting(with transaction: FullTransaction) -> [Transaction]
-    func isTransactionReplaced(transaction: FullTransaction) -> Bool
+    func transactionsConflicting(withInblockTransaction transaction: FullTransaction) throws -> [Transaction]
+    func transactionsConflicting(withPendingTransaction transaction: FullTransaction) throws -> [Transaction]
+    func incomingPendingTransactionsConflicting(with transaction: FullTransaction) throws -> [Transaction]
+    func isTransactionReplaced(transaction: FullTransaction) throws -> Bool
 }
 
 public protocol IBlockTransactionProcessor: AnyObject {
@@ -364,7 +367,7 @@ public protocol IPendingTransactionProcessor: AnyObject {
 }
 
 protocol ITransactionExtractor {
-    func extract(transaction: FullTransaction)
+    func extract(transaction: FullTransaction) throws
 }
 
 protocol ITransactionLinker {
@@ -372,7 +375,7 @@ protocol ITransactionLinker {
 }
 
 public protocol ITransactionSyncer: AnyObject {
-    func newTransactions() -> [FullTransaction]
+    func newTransactions() throws -> [FullTransaction]
     func handleRelayed(transactions: [FullTransaction])
     func handleInvalid(fullTransaction: FullTransaction)
     func shouldRequestTransaction(hash: Data) -> Bool
@@ -428,30 +431,30 @@ public protocol IDustCalculator {
 }
 
 public protocol IUnspentOutputSelector {
-    func allSpendable(filters: UtxoFilters) -> [UnspentOutput]
+    func allSpendable(filters: UtxoFilters) throws -> [UnspentOutput]
     func select(params: SendParameters, outputScriptType: ScriptType, changeType: ScriptType, pluginDataOutputSize: Int) throws -> SelectedUnspentOutputInfo
 }
 
 public protocol IUnspentOutputProvider {
-    func spendableUtxo(filters: UtxoFilters) -> [UnspentOutput]
-    func confirmedSpendableUtxo(filters: UtxoFilters) -> [UnspentOutput]
+    func spendableUtxo(filters: UtxoFilters) throws -> [UnspentOutput]
+    func confirmedSpendableUtxo(filters: UtxoFilters) throws -> [UnspentOutput]
 }
 
 public protocol IBalanceProvider {
-    var balanceInfo: BalanceInfo { get }
+    var balanceInfo: BalanceInfo { get throws }
 }
 
 public protocol IBlockSyncer: AnyObject {
-    var localDownloadedBestBlockHeight: Int32 { get }
-    var localKnownBestBlockHeight: Int32 { get }
+    var localDownloadedBestBlockHeight: Int32 { get throws }
+    var localKnownBestBlockHeight: Int32 { get throws }
     func prepareForDownload()
     func downloadStarted()
     func downloadIterationCompleted()
     func downloadCompleted()
     func downloadFailed()
-    func getBlockHashes(limit: Int) -> [BlockHash]
-    func getBlockLocatorHashes(peerLastBlockHeight: Int32) -> [Data]
-    func add(blockHashes: [Data])
+    func getBlockHashes(limit: Int) throws -> [BlockHash]
+    func getBlockLocatorHashes(peerLastBlockHeight: Int32) throws -> [Data]
+    func add(blockHashes: [Data]) throws
     func handle(merkleBlock: MerkleBlock, maxBlockHeight: Int32) throws
 }
 
@@ -474,10 +477,10 @@ protocol IDataProvider {
     var lastBlockInfo: BlockInfo? { get }
     var balance: BalanceInfo { get }
     func debugInfo(network: INetwork, scriptType: ScriptType, addressConverter: IAddressConverter) -> String
-    func transactions(fromUid: String?, type: TransactionFilterType?, descending: Bool, limit: Int?) -> [TransactionInfo]
-    func transaction(hash: String) -> TransactionInfo?
+    func transactions(fromUid: String?, type: TransactionFilterType?, descending: Bool, limit: Int?) throws -> [TransactionInfo]
+    func transaction(hash: String) throws -> TransactionInfo?
     func transactionInfo(from fullInfo: FullTransactionForInfo) -> TransactionInfo
-    func rawTransaction(transactionHash: String) -> String?
+    func rawTransaction(transactionHash: String) throws -> String?
 }
 
 protocol IDataProviderDelegate: AnyObject {
@@ -502,8 +505,8 @@ public protocol INetwork: AnyObject {
     var port: Int { get }
     var dnsSeeds: [String] { get }
     var dustRelayTxFee: Int { get }
-    var bip44Checkpoint: Checkpoint { get }
-    var lastCheckpoint: Checkpoint { get }
+    var bip44Checkpoint: Checkpoint { get throws }
+    var lastCheckpoint: Checkpoint { get throws }
     var coinType: UInt32 { get }
     var sigHash: SigHashType { get }
     var syncableFromApi: Bool { get }
@@ -605,12 +608,15 @@ protocol IWatchedTransactionManager {
 
 protocol IBloomFilterProvider: AnyObject {
     var bloomFilterManager: IBloomFilterManager? { set get }
-    func filterElements() -> [Data]
+    func filterElements() throws -> [Data]
 }
 
 protocol IIrregularOutputFinder {
     func hasIrregularOutput(outputs: [Output]) -> Bool
 }
+
+/// Marks the errors a plugin throws for plugin data it cannot parse, as opposed to unexpected (e.g. storage) errors.
+public protocol IPluginDataError: Error {}
 
 public protocol IPlugin: IRestoreKeyConverter {
     var id: UInt8 { get }
@@ -635,14 +641,14 @@ public protocol IPluginManager {
     func processOutputs(mutableTransaction: MutableTransaction, pluginData: [UInt8: IPluginData], skipChecks: Bool) throws
     func processInputs(mutableTransaction: MutableTransaction) throws
     func processTransactionWithNullData(transaction: FullTransaction, nullDataOutput: Output) throws
-    func isSpendable(unspentOutput: UnspentOutput) -> Bool
+    func isSpendable(unspentOutput: UnspentOutput) throws -> Bool
     func parsePluginData(fromPlugin: UInt8, pluginDataString: String, transactionTimestamp: Int) -> IPluginOutputData?
     func incrementedSequence(of: InputWithPreviousOutput) -> Int
 }
 
 public protocol IBlockMedianTimeHelper {
-    var medianTimePast: Int? { get }
-    func medianTimePast(block: Block) -> Int?
+    var medianTimePast: Int? { get throws }
+    func medianTimePast(block: Block) throws -> Int?
 }
 
 protocol IRecipientSetter {
@@ -659,7 +665,7 @@ protocol IInputSetter {
 }
 
 protocol ILockTimeSetter {
-    func setLockTime(to mutableTransaction: MutableTransaction)
+    func setLockTime(to mutableTransaction: MutableTransaction) throws
 }
 
 protocol ITransactionSigner {

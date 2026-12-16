@@ -37,11 +37,11 @@ class BlockTransactionProcessor {
         transaction.order = order
     }
 
-    private func resolveConflicts(fullTransaction: FullTransaction) {
-        for transaction in conflictsResolver.transactionsConflicting(withInblockTransaction: fullTransaction) {
+    private func resolveConflicts(fullTransaction: FullTransaction) throws {
+        for transaction in try conflictsResolver.transactionsConflicting(withInblockTransaction: fullTransaction) {
             transaction.conflictingTxHash = fullTransaction.header.dataHash
             logger.debug("BlockTransactionProcessor# invalidated by \(fullTransaction.uid)", context: ["Send", transaction.dUid], save: true)
-            invalidator.invalidate(transaction: transaction)
+            try invalidator.invalidate(transaction: transaction)
         }
     }
 }
@@ -52,34 +52,36 @@ extension BlockTransactionProcessor: IBlockTransactionProcessor {
 
         var updated = [Transaction]()
         var inserted = [Transaction]()
+        var hasExistingTransactions = false
 
         try queue.sync {
             for (index, fullTransaction) in transactions.inTopologicalOrder().enumerated() {
                 let transaction = fullTransaction.header
-                if let existingTransaction = storage.fullTransaction(byHash: fullTransaction.header.dataHash) {
+                if let existingTransaction = try storage.fullTransaction(byHash: fullTransaction.header.dataHash) {
                     if existingTransaction.header.blockHash == nil {
                         logger.debug("BlockTransactionProcessor# relaying transaction in block", context: ["Send", fullTransaction.uid], save: true)
                     }
 
-                    extractor.extract(transaction: existingTransaction)
+                    try extractor.extract(transaction: existingTransaction)
                     transactionListener?.onReceive(transaction: existingTransaction)
                     relay(transaction: existingTransaction.header, inBlock: block, order: index)
-                    resolveConflicts(fullTransaction: fullTransaction)
+                    try resolveConflicts(fullTransaction: fullTransaction)
 
                     try storage.update(transaction: existingTransaction)
                     updated.append(existingTransaction.header)
 
+                    hasExistingTransactions = true
                     continue
                 }
 
-                extractor.extract(transaction: fullTransaction)
+                try extractor.extract(transaction: fullTransaction)
                 transactionListener?.onReceive(transaction: fullTransaction)
 
                 guard transaction.isMine else {
-                    for tx in conflictsResolver.incomingPendingTransactionsConflicting(with: fullTransaction) {
+                    for tx in try conflictsResolver.incomingPendingTransactionsConflicting(with: fullTransaction) {
                         tx.conflictingTxHash = fullTransaction.header.dataHash
                         logger.debug("BlockTransactionProcessor# invalidated by \(fullTransaction.uid)", context: ["Send", tx.dUid], save: true)
-                        invalidator.invalidate(transaction: tx)
+                        try invalidator.invalidate(transaction: tx)
                         needToUpdateBloomFilter = true
                     }
 
@@ -87,10 +89,10 @@ extension BlockTransactionProcessor: IBlockTransactionProcessor {
                 }
 
                 relay(transaction: transaction, inBlock: block, order: index)
-                resolveConflicts(fullTransaction: fullTransaction)
+                try resolveConflicts(fullTransaction: fullTransaction)
 
                 logger.debug("BlockTransactionProcessor# Inserted as new", context: ["Send", fullTransaction.uid], save: true)
-                if let invalidTransaction = storage.invalidTransaction(byHash: transaction.dataHash) {
+                if let invalidTransaction = try storage.invalidTransaction(byHash: transaction.dataHash) {
                     try storage.move(invalidTransaction: invalidTransaction, toTransactions: fullTransaction)
                     updated.append(transaction)
                 } else {
@@ -100,16 +102,21 @@ extension BlockTransactionProcessor: IBlockTransactionProcessor {
 
                 if !skipCheckBloomFilter {
                     needToUpdateBloomFilter = needToUpdateBloomFilter ||
-                        publicKeyManager.gapShifts() ||
+                        gapShiftsOrUnknown() ||
                         irregularOutputFinder.hasIrregularOutput(outputs: fullTransaction.outputs)
                 }
+            }
+
+            // Already-stored transactions may come from an earlier attempt that failed before its gap check: check once per block
+            if hasExistingTransactions, !needToUpdateBloomFilter, !skipCheckBloomFilter {
+                needToUpdateBloomFilter = gapShiftsOrUnknown()
             }
         }
 
         if !updated.isEmpty || !inserted.isEmpty {
             if !block.hasTransactions {
                 block.hasTransactions = true
-                storage.update(block: block)
+                try storage.update(block: block)
             }
 
             listener?.onUpdate(updated: updated, inserted: inserted, inBlock: block)
@@ -117,6 +124,17 @@ extension BlockTransactionProcessor: IBlockTransactionProcessor {
 
         if needToUpdateBloomFilter {
             throw BloomFilterManager.BloomFilterExpired()
+        }
+    }
+
+    /// The transaction is already stored: if the gap cannot be read, the filter is taken as expired,
+    /// so the block is marked partial and downloaded again instead of continuing against a stale filter.
+    private func gapShiftsOrUnknown() -> Bool {
+        do {
+            return try publicKeyManager.gapShifts()
+        } catch {
+            logger.storageError(error, context: ["BlockTransactionProcessor", "gapShifts"])
+            return true
         }
     }
 }

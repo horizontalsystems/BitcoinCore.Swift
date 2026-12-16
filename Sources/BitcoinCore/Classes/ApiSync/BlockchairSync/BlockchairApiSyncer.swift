@@ -36,10 +36,10 @@ class BlockchairApiSyncer {
     }
 
     private func scan(id: UUID) async throws {
-        let allKeys = storage.publicKeys()
+        let allKeys = try storage.publicKeys()
         try await fetchRecursive(id: id, keys: allKeys, allKeys: allKeys, stopHeight: storage.downloadedTransactionsBestBlockHeight)
         try Task.checkCancellation()
-        apiSyncStateManager.restored = true
+        try apiSyncStateManager.setRestored(true)
         notifyIfCurrent(id: id) { $0.onSyncSuccess() }
     }
 
@@ -87,12 +87,12 @@ class BlockchairApiSyncer {
 
         // a sync replaced by a newer one (or terminated) stops before writing
         try Task.checkCancellation()
-        storage.add(blockHashes: blockHashes)
-        storage.add(blockHashPublicKeys: blockHashPublicKeys)
+        try storage.add(blockHashes: blockHashes)
+        try storage.add(blockHashPublicKeys: blockHashPublicKeys)
         notifyIfCurrent(id: id) { $0.transactionsFound(count: transactionItems.count) }
 
         try publicKeyManager.fillGap()
-        let _allKeys = storage.publicKeys()
+        let _allKeys = try storage.publicKeys()
         let newKeys = _allKeys.filter { !allKeys.contains($0) }
 
         if !newKeys.isEmpty {

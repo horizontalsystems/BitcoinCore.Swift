@@ -31,6 +31,7 @@ public class BlockDownload {
 
     private var selectNewPeer = false
     private let peersQueue: DispatchQueue
+    private let storageErrorRetry: StorageErrorRetry
     private let logger: Logger?
 
     public var syncedPeers: [IPeer] {
@@ -51,6 +52,7 @@ public class BlockDownload {
         self.peerManager = peerManager
         self.merkleBlockValidator = merkleBlockValidator
         self.peersQueue = peersQueue
+        storageErrorRetry = StorageErrorRetry(queue: peersQueue)
         self.logger = logger
         resetRequiredDownloadSpeed()
     }
@@ -81,6 +83,26 @@ public class BlockDownload {
     }
 
     private func downloadBlockchain() {
+        do {
+            try _downloadBlockchain()
+        } catch {
+            // A local storage error is not the peer's fault: the peer stays connected and is only dropped as sync peer.
+            // Only a refresh or a peer connecting would assign a sync peer again, so a retry is scheduled, backing off while the error persists.
+            // The read happens before any task is added, so no task is left running on the peer.
+            logger?.storageError(error, context: ["BlockDownload", "downloadBlockchain"])
+            syncPeer = nil
+            storageErrorRetry.schedule { [weak self] in
+                // after stop there is nothing to sync with, and assignNextSyncPeer would report all peers synced
+                guard let self, !peerManager.connected.isEmpty else {
+                    return
+                }
+
+                assignNextSyncPeer()
+            }
+        }
+    }
+
+    private func _downloadBlockchain() throws {
         guard let syncPeer, syncPeer.ready else {
             return
         }
@@ -93,7 +115,9 @@ public class BlockDownload {
             return
         }
 
-        let blockHashes = blockSyncer.getBlockHashes(limit: 50)
+        let blockHashes = try blockSyncer.getBlockHashes(limit: 50)
+        // reset here, not after this method returns: a nested assignNextSyncPeer below may fail and schedule a retry
+        storageErrorRetry.reset()
         if blockHashes.isEmpty {
             syncedStates[syncPeer.host] = true
         } else {

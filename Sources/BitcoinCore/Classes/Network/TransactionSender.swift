@@ -59,9 +59,9 @@ class TransactionSender {
         return Array(sortedPeers.prefix(sortedPeers.count / 2))
     }
 
-    private func transactionsToSend(from transactions: [FullTransaction]) -> [FullTransaction] {
-        transactions.filter { transaction in
-            if let sentTransaction = storage.sentTransaction(byHash: transaction.header.dataHash) {
+    private func transactionsToSend(from transactions: [FullTransaction]) throws -> [FullTransaction] {
+        try transactions.filter { transaction in
+            if let sentTransaction = try storage.sentTransaction(byHash: transaction.header.dataHash) {
                 return sentTransaction.lastSendTime < CACurrentMediaTime() - self.retriesPeriod
             } else {
                 return true
@@ -69,8 +69,8 @@ class TransactionSender {
         }
     }
 
-    private func transactionSendSuccess(sentTransaction transaction: FullTransaction) {
-        guard let sentTransaction = storage.sentTransaction(byHash: transaction.header.dataHash),
+    private func transactionSendSuccess(sentTransaction transaction: FullTransaction) throws {
+        guard let sentTransaction = try storage.sentTransaction(byHash: transaction.header.dataHash),
               !sentTransaction.sendSuccess
         else {
             logger.debug("#transactionSendSuccess Already completed", context: ["Send", transaction.uid], save: true)
@@ -83,22 +83,22 @@ class TransactionSender {
         if sentTransaction.retriesCount >= maxRetriesCount {
             logger.debug("#transactionSendSuccess Invalidating transaction. retriesCount: \(sentTransaction.retriesCount)", context: ["Send", transaction.uid], save: true)
             transactionSyncer.handleInvalid(fullTransaction: transaction)
-            storage.delete(sentTransaction: sentTransaction)
+            try storage.delete(sentTransaction: sentTransaction)
         } else {
             logger.debug("#transactionSendSuccess Retries count incresed to \(sentTransaction.retriesCount)", context: ["Send", transaction.uid], save: true)
-            storage.update(sentTransaction: sentTransaction)
+            try storage.update(sentTransaction: sentTransaction)
         }
     }
 
-    private func transactionSendStart(transaction: FullTransaction) {
-        if let sentTransaction = storage.sentTransaction(byHash: transaction.header.dataHash) {
+    private func transactionSendStart(transaction: FullTransaction) throws {
+        if let sentTransaction = try storage.sentTransaction(byHash: transaction.header.dataHash) {
             sentTransaction.lastSendTime = CACurrentMediaTime()
             sentTransaction.sendSuccess = false
             logger.debug("Updating SentTransaction. lastSendTime: \(sentTransaction.lastSendTime)", context: ["Send", transaction.uid], save: true)
-            storage.update(sentTransaction: sentTransaction)
+            try storage.update(sentTransaction: sentTransaction)
         } else {
             logger.debug("Creating SentTransaction. lastSendTime: \(CACurrentMediaTime())", context: ["Send", transaction.uid], save: true)
-            storage.add(sentTransaction: SentTransaction(dataHash: transaction.header.dataHash))
+            try storage.add(sentTransaction: SentTransaction(dataHash: transaction.header.dataHash))
         }
     }
 
@@ -115,16 +115,17 @@ class TransactionSender {
         }
     }
 
-    private func p2pSend(transactions: [FullTransaction]) {
+    private func p2pSend(transactions: [FullTransaction]) throws {
         let peers = peersToSendTo()
         guard !peers.isEmpty else {
             return
         }
 
+        // started before any storage write, so a failed write is retried by the timer
         timer.startIfNotRunning()
 
         for transaction in transactions {
-            transactionSendStart(transaction: transaction)
+            try transactionSendStart(transaction: transaction)
 
             for peer in peers {
                 logger.debug("Adding SendTransactionTask task to peer \(peer.host)", context: ["Send", transaction.uid], save: true)
@@ -133,30 +134,42 @@ class TransactionSender {
         }
     }
 
-    private func send(transactions: [FullTransaction]) {
+    private func send(transactions: [FullTransaction]) throws {
         switch sendType {
         case .p2p:
-            p2pSend(transactions: transactions)
+            try p2pSend(transactions: transactions)
         case let .api(blockchairApi):
             apiSend(transactions: transactions, blockchairApi: blockchairApi)
         }
     }
 
-    private func sendPendingTransactions() {
-        var transactions = transactionSyncer.newTransactions()
+    private func sendPendingTransactions() throws {
+        // a storage error leaves the timer running, so the pending transactions are retried; it stops only on an empty list
+        var transactions = try transactionSyncer.newTransactions()
 
         guard !transactions.isEmpty else {
             timer.stop()
             return
         }
 
-        transactions = transactionsToSend(from: transactions)
+        transactions = try transactionsToSend(from: transactions)
 
         guard !transactions.isEmpty else {
             return
         }
 
-        send(transactions: transactions)
+        try send(transactions: transactions)
+    }
+
+    /// Runs `block` on the sender queue; a storage error is logged and the step is skipped.
+    private func runOnQueue(context: String, _ block: @escaping () throws -> Void) {
+        queue.async { [logger] in
+            do {
+                try block()
+            } catch {
+                logger.storageError(error, context: ["Send", context])
+            }
+        }
     }
 }
 
@@ -168,17 +181,22 @@ extension TransactionSender: ITransactionSender {
     }
 
     func send(pendingTransaction: FullTransaction) {
-        queue.async {
-            self.send(transactions: [pendingTransaction])
+        runOnQueue(context: "send") {
+            try self.send(transactions: [pendingTransaction])
         }
     }
 
     func transactionsRelayed(transactions: [FullTransaction]) {
         queue.async {
+            // one failed delete does not stop the rest of the batch
             for transaction in transactions {
-                if let sentTransaction = self.storage.sentTransaction(byHash: transaction.header.dataHash) {
-                    self.logger.debug("Transaction relayed", context: ["Send", transaction.uid], save: true)
-                    self.storage.delete(sentTransaction: sentTransaction)
+                do {
+                    if let sentTransaction = try self.storage.sentTransaction(byHash: transaction.header.dataHash) {
+                        self.logger.debug("Transaction relayed", context: ["Send", transaction.uid], save: true)
+                        try self.storage.delete(sentTransaction: sentTransaction)
+                    }
+                } catch {
+                    self.logger.storageError(error, context: ["Send", "transactionsRelayed"])
                 }
             }
         }
@@ -190,7 +208,17 @@ extension TransactionSender: ITransactionSender {
                 switch event {
                 case .onAllPeersSynced:
                     self?.queue.async {
-                        self?.sendPendingTransactions()
+                        guard let self else {
+                            return
+                        }
+
+                        do {
+                            try self.sendPendingTransactions()
+                        } catch {
+                            // the timer may not be running yet: start it so the pending transactions are retried
+                            self.logger.storageError(error, context: ["Send", "onAllPeersSynced"])
+                            self.timer.startIfNotRunning()
+                        }
                     }
                 default: ()
                 }
@@ -201,8 +229,8 @@ extension TransactionSender: ITransactionSender {
 
 extension TransactionSender: ITransactionSendTimerDelegate {
     func timePassed() {
-        queue.async {
-            self.sendPendingTransactions()
+        runOnQueue(context: "timePassed") {
+            try self.sendPendingTransactions()
         }
     }
 }
@@ -211,8 +239,8 @@ extension TransactionSender: IPeerTaskHandler {
     func handleCompletedTask(peer _: IPeer, task: PeerTask) -> Bool {
         switch task {
         case let task as SendTransactionTask:
-            queue.async {
-                self.transactionSendSuccess(sentTransaction: task.transaction)
+            runOnQueue(context: "transactionSendSuccess") {
+                try self.transactionSendSuccess(sentTransaction: task.transaction)
             }
             return true
 

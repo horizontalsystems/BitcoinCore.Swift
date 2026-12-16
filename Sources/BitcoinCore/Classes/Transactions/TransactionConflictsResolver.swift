@@ -5,10 +5,10 @@ class TransactionConflictsResolver {
         self.storage = storage
     }
 
-    private func conflictingTransactions(for transaction: FullTransaction) -> [Transaction] {
-        let storageTransactionHashes = transaction.inputs
+    private func conflictingTransactions(for transaction: FullTransaction) throws -> [Transaction] {
+        let storageTransactionHashes = try transaction.inputs
             .map { input in
-                storage.inputsUsing(previousOutputTxHash: input.previousOutputTxHash, previousOutputIndex: input.previousOutputIndex)
+                try storage.inputsUsing(previousOutputTxHash: input.previousOutputTxHash, previousOutputIndex: input.previousOutputIndex)
                     .filter { $0.transactionHash != transaction.header.dataHash }
                     .map(\.transactionHash)
             }
@@ -18,7 +18,7 @@ class TransactionConflictsResolver {
             return []
         }
 
-        return storage.transactions(hashes: storageTransactionHashes)
+        return try storage.transactions(hashes: storageTransactionHashes)
     }
 
     private func existingHasHigherSequence(mempoolTransaction: FullTransaction, existingTransaction: FullTransaction) -> Bool {
@@ -39,12 +39,12 @@ class TransactionConflictsResolver {
 
 extension TransactionConflictsResolver: ITransactionConflictsResolver {
     // Only pending transactions may be conflicting with a transaction in block. No need to check that
-    func transactionsConflicting(withInblockTransaction transaction: FullTransaction) -> [Transaction] {
-        conflictingTransactions(for: transaction)
+    func transactionsConflicting(withInblockTransaction transaction: FullTransaction) throws -> [Transaction] {
+        try conflictingTransactions(for: transaction)
     }
 
-    func transactionsConflicting(withPendingTransaction transaction: FullTransaction) -> [Transaction] {
-        let conflictingTransactions = conflictingTransactions(for: transaction)
+    func transactionsConflicting(withPendingTransaction transaction: FullTransaction) throws -> [Transaction] {
+        let conflictingTransactions = try conflictingTransactions(for: transaction)
 
         guard !conflictingTransactions.isEmpty else {
             return []
@@ -55,7 +55,7 @@ extension TransactionConflictsResolver: ITransactionConflictsResolver {
             return []
         }
 
-        let conflictingFullTransactions = storage.fullTransactions(from: conflictingTransactions)
+        let conflictingFullTransactions = try storage.fullTransactions(from: conflictingTransactions)
 
         return conflictingFullTransactions
             // If an existing transaction has a conflicting input with higher sequence,
@@ -67,26 +67,26 @@ extension TransactionConflictsResolver: ITransactionConflictsResolver {
     }
 
     // Checks if the transactions has a conflicting input with higher sequence
-    func isTransactionReplaced(transaction: FullTransaction) -> Bool {
-        let conflictingTransactions = conflictingTransactions(for: transaction)
+    func isTransactionReplaced(transaction: FullTransaction) throws -> Bool {
+        let conflictingTransactions = try conflictingTransactions(for: transaction)
 
         guard !conflictingTransactions.isEmpty, conflictingTransactions.allSatisfy({ $0.blockHash == nil }) else {
             return false
         }
 
-        let conflictingFullTransactions = storage.fullTransactions(from: conflictingTransactions)
+        let conflictingFullTransactions = try storage.fullTransactions(from: conflictingTransactions)
 
         return conflictingFullTransactions
             .contains { existingHasHigherSequence(mempoolTransaction: transaction, existingTransaction: $0) }
     }
 
-    func incomingPendingTransactionsConflicting(with transaction: FullTransaction) -> [Transaction] {
-        let pendingTxHashes = storage.incomingPendingTransactionHashes()
+    func incomingPendingTransactionsConflicting(with transaction: FullTransaction) throws -> [Transaction] {
+        let pendingTxHashes = try storage.incomingPendingTransactionHashes()
         if pendingTxHashes.isEmpty {
             return []
         }
 
-        let conflictingTransactionHashes = storage
+        let conflictingTransactionHashes = try storage
             .inputs(byHashes: pendingTxHashes)
             .filter { input in
                 transaction.inputs.contains { $0.previousOutputIndex == input.previousOutputIndex && $0.previousOutputTxHash == input.previousOutputTxHash }
@@ -96,8 +96,8 @@ extension TransactionConflictsResolver: ITransactionConflictsResolver {
             return []
         }
 
-        return Array(Set(conflictingTransactionHashes)) // make unique elements
-            .compactMap { storage.transaction(byHash: $0) } // get transactions for each input
+        return try Array(Set(conflictingTransactionHashes)) // make unique elements
+            .compactMap { try storage.transaction(byHash: $0) } // get transactions for each input
             .filter { $0.blockHash == nil } // exclude all transactions in blocks
     }
 }

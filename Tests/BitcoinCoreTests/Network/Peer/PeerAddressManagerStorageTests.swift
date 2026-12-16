@@ -44,7 +44,7 @@ final class PeerAddressManagerStorageTests: XCTestCase {
 
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("BitcoinCoreTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        storage = GrdbStorage(databaseFilePath: directory.appendingPathComponent("storage.sqlite").path)
+        storage = try GrdbStorage(databaseFilePath: directory.appendingPathComponent("storage.sqlite").path)
         manager = PeerAddressManager(storage: storage, dnsSeeds: ["seed.example"], peerDiscovery: FakePeerDiscovery())
     }
 
@@ -69,8 +69,8 @@ final class PeerAddressManagerStorageTests: XCTestCase {
 
         manager.markFailed(ip: "10.0.0.1")
 
-        XCTAssertFalse(storage.peerAddressExist(address: "10.0.0.1"))
-        XCTAssertTrue(storage.peerAddressExist(address: "10.0.0.2"))
+        XCTAssertFalse(try storage.peerAddressExist(address: "10.0.0.1"))
+        XCTAssertTrue(try storage.peerAddressExist(address: "10.0.0.2"))
     }
 
     func testMarkConnectedUpdatesConnectionTime() throws {

@@ -18,7 +18,7 @@ extension TransactionBuilder: ITransactionBuilder {
 
         try recipientSetter.setRecipient(to: mutableTransaction, params: params, skipChecks: false)
         try inputSetter.setInputs(to: mutableTransaction, params: params)
-        lockTimeSetter.setLockTime(to: mutableTransaction)
+        try lockTimeSetter.setLockTime(to: mutableTransaction)
         outputSetter.setOutputs(to: mutableTransaction, sortType: params.sortType)
 
         return mutableTransaction
@@ -30,7 +30,7 @@ extension TransactionBuilder: ITransactionBuilder {
 
         try recipientSetter.setRecipient(to: mutableTransaction, params: params, skipChecks: false)
         try inputSetter.setInputs(to: mutableTransaction, fromUnspentOutput: unspentOutput, params: params)
-        lockTimeSetter.setLockTime(to: mutableTransaction)
+        try lockTimeSetter.setLockTime(to: mutableTransaction)
 
         outputSetter.setOutputs(to: mutableTransaction, sortType: params.sortType)
 

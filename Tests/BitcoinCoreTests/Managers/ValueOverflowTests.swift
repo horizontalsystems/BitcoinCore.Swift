@@ -10,7 +10,7 @@ final class ValueOverflowTests: XCTestCase {
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("ValueOverflowTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        storage = GrdbStorage(databaseFilePath: directory.appendingPathComponent("db.sqlite").path)
+        storage = try GrdbStorage(databaseFilePath: directory.appendingPathComponent("db.sqlite").path)
     }
 
     override func tearDownWithError() throws {
@@ -57,9 +57,9 @@ final class ValueOverflowTests: XCTestCase {
 
     // MARK: - Balance
 
-    private func storeOutgoingTransactions(values: [Int]) {
+    private func storeOutgoingTransactions(values: [Int]) throws {
         let publicKey = PublicKey(path: "0/0/0", hashP2pkh: Data(repeating: 0x01, count: 20))
-        storage.add(publicKeys: [publicKey])
+        try storage.add(publicKeys: [publicKey])
 
         for (index, value) in values.enumerated() {
             let header = Transaction(version: 1, lockTime: index)
@@ -76,38 +76,38 @@ final class ValueOverflowTests: XCTestCase {
         UnspentOutputProvider(storage: storage, pluginManager: PluginManager(scriptConverter: ScriptConverter()), confirmationsThreshold: 6)
     }
 
-    func testBalanceWithNormalValuesIsUnchanged() {
-        storeOutgoingTransactions(values: [1000, 2000])
+    func testBalanceWithNormalValuesIsUnchanged() throws {
+        try storeOutgoingTransactions(values: [1000, 2000])
 
-        XCTAssertEqual(provider().balanceInfo.spendable, 3000)
+        XCTAssertEqual(try provider().balanceInfo.spendable, 3000)
     }
 
-    func testBalanceWithMaxValuesDoesNotTrap() {
-        storeOutgoingTransactions(values: [Int.max, Int.max])
+    func testBalanceWithMaxValuesDoesNotTrap() throws {
+        try storeOutgoingTransactions(values: [Int.max, Int.max])
 
-        XCTAssertEqual(provider().balanceInfo.spendable, Int.max)
+        XCTAssertEqual(try provider().balanceInfo.spendable, Int.max)
     }
 
-    func testBalanceWithMinValuesFromOldDataDoesNotTrap() {
+    func testBalanceWithMinValuesFromOldDataDoesNotTrap() throws {
         // negative values can't be received any more, but a database written by an older release may contain them
-        storeOutgoingTransactions(values: [Int.min, Int.min])
+        try storeOutgoingTransactions(values: [Int.min, Int.min])
 
         // negative rows are excluded from the unspent outputs
-        XCTAssertEqual(provider().balanceInfo.spendable, 0)
+        XCTAssertEqual(try provider().balanceInfo.spendable, 0)
     }
 
-    func testNegativeStoredOutputsAreExcluded() {
-        storeOutgoingTransactions(values: [-5, 1000, 2000])
+    func testNegativeStoredOutputsAreExcluded() throws {
+        try storeOutgoingTransactions(values: [-5, 1000, 2000])
 
         let provider = provider()
-        XCTAssertEqual(provider.spendableUtxo(filters: UtxoFilters()).map(\.output.value).sorted(), [1000, 2000])
-        XCTAssertEqual(provider.balanceInfo.spendable, 3000)
+        XCTAssertEqual(try provider.spendableUtxo(filters: UtxoFilters()).map(\.output.value).sorted(), [1000, 2000])
+        XCTAssertEqual(try provider.balanceInfo.spendable, 3000)
     }
 
-    func testZeroValueStoredOutputIsKept() {
-        storeOutgoingTransactions(values: [0, 1000])
+    func testZeroValueStoredOutputIsKept() throws {
+        try storeOutgoingTransactions(values: [0, 1000])
 
-        XCTAssertEqual(provider().spendableUtxo(filters: UtxoFilters()).map(\.output.value).sorted(), [0, 1000])
+        XCTAssertEqual(try provider().spendableUtxo(filters: UtxoFilters()).map(\.output.value).sorted(), [0, 1000])
     }
 
     func testUnspendableSaturates() {
