@@ -1,28 +1,27 @@
 import Foundation
 
 class MyOutputsCache {
+    private let lock = NSLock()
     private var outputs = [Data: [Int: Int]]() // [TxHash: [OutputIndex: OutputValue]]
 }
 
 extension MyOutputsCache: IOutputsCache {
     func add(outputs: [Output]) {
-        for output in outputs {
-            if output.publicKeyPath != nil {
-                if self.outputs[output.transactionHash] != nil {
-                    self.outputs[output.transactionHash]?[output.index] = output.value
-                } else {
-                    self.outputs[output.transactionHash] = [output.index: output.value]
-                }
+        let myOutputs = outputs.filter { $0.publicKeyPath != nil }
+
+        lock.locked {
+            for output in myOutputs {
+                self.outputs[output.transactionHash, default: [:]][output.index] = output.value
             }
         }
     }
 
     func valueSpent(by input: Input) -> Int? {
-        outputs[input.previousOutputTxHash]?[input.previousOutputIndex]
+        lock.locked { outputs[input.previousOutputTxHash]?[input.previousOutputIndex] }
     }
 
     func clear() {
-        outputs.removeAll()
+        lock.locked { outputs.removeAll() }
     }
 }
 

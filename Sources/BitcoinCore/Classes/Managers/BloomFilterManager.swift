@@ -3,12 +3,22 @@ import Foundation
 class BloomFilterManager {
     class BloomFilterExpired: Error {}
 
+    // Guards `providers`, `_bloomFilter` and the generation counters. Regeneration runs on the processor queue, the user's thread and
+    // `WatchedTransactionManager.add`; the filter is read on event loops.
+    private let lock = NSLock()
     private var providers = [IBloomFilterProvider]()
+    private var _bloomFilter: BloomFilter?
+    private var lastStartedGeneration = 0
+    private var storedGeneration = 0
 
+    // Delivers `bloomFilterUpdated` in order; each block sends the filter stored when it runs, so the last one delivered is the newest
+    private let deliveryQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.bloom-filter-manager", qos: .userInitiated)
     private let factory: IFactory
     weak var delegate: IBloomFilterManagerDelegate?
 
-    var bloomFilter: BloomFilter?
+    var bloomFilter: BloomFilter? {
+        lock.locked { _bloomFilter }
+    }
 
     init(factory: IFactory) {
         self.factory = factory
@@ -18,19 +28,50 @@ class BloomFilterManager {
 extension BloomFilterManager: IBloomFilterManager {
     func add(provider: IBloomFilterProvider) {
         provider.bloomFilterManager = self
-        providers.append(provider)
+        lock.locked { providers.append(provider) }
     }
 
     func regenerateBloomFilter() {
+        // Providers are asked outside the lock (they read storage or take their own locks)
+        let (providers, generation) = lock.locked { () -> ([IBloomFilterProvider], Int) in
+            lastStartedGeneration += 1
+            return (self.providers, lastStartedGeneration)
+        }
+
         var elements = [Data]()
 
         for provider in providers {
             elements.append(contentsOf: provider.filterElements())
         }
 
-        if !elements.isEmpty {
-            bloomFilter = factory.bloomFilter(withElements: elements)
-            delegate?.bloomFilterUpdated(bloomFilter: bloomFilter!)
+        guard !elements.isEmpty else {
+            return
+        }
+
+        let newBloomFilter = factory.bloomFilter(withElements: elements)
+
+        // A regeneration that started earlier but finishes later must not replace a newer filter
+        let stored = lock.locked { () -> Bool in
+            guard generation > storedGeneration else {
+                return false
+            }
+
+            storedGeneration = generation
+            _bloomFilter = newBloomFilter
+            return true
+        }
+
+        guard stored else {
+            return
+        }
+
+        deliveryQueue.async { [weak self] in
+            // the filter stored now, which may be newer than the one this regeneration built
+            guard let self, let currentBloomFilter = bloomFilter else {
+                return
+            }
+
+            delegate?.bloomFilterUpdated(bloomFilter: currentBloomFilter)
         }
     }
 }

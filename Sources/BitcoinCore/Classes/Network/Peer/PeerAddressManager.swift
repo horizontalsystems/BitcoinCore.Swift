@@ -22,20 +22,28 @@ class PeerAddressManager {
 
 extension PeerAddressManager: IPeerAddressManager {
     var ip: String? {
-        guard let ip = storage.leastScoreFastestPeerAddress(excludingIps: state.usedIps)?.ip else {
-            peerDiscovery.lookup(dnsSeeds: dnsSeeds)
-            return nil
+        // pick and reserve the address in one step, so two callers cannot get the same ip
+        let ip: String? = queue.sync {
+            guard let ip = storage.leastScoreFastestPeerAddress(excludingIps: state.usedIps)?.ip else {
+                return nil
+            }
+
+            state.add(usedIp: ip)
+            return ip
         }
 
-        queue.sync {
-            state.add(usedIp: ip)
+        guard let ip else {
+            peerDiscovery.lookup(dnsSeeds: dnsSeeds)
+            return nil
         }
 
         return ip
     }
 
     var hasFreshIps: Bool {
-        guard let peerAddress = storage.leastScoreFastestPeerAddress(excludingIps: state.usedIps) else {
+        let usedIps = queue.sync { state.usedIps }
+
+        guard let peerAddress = storage.leastScoreFastestPeerAddress(excludingIps: usedIps) else {
             return false
         }
 

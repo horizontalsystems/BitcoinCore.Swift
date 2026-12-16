@@ -23,7 +23,13 @@ class Peer {
     private let network: INetwork
     private let logger: Logger?
 
-    var tasks: [PeerTask] = []
+    private let tasksLock = NSLock()
+    private var _tasks: [PeerTask] = []
+
+    var tasks: [PeerTask] {
+        tasksLock.locked { _tasks }
+    }
+
     var subVersion = ""
     var announcedLastBlockHeight: Int32 = 0
     var localBestBlockHeight: Int32 = 0
@@ -36,7 +42,7 @@ class Peer {
     }
 
     var ready: Bool {
-        connected && tasks.isEmpty
+        connected && tasksLock.locked { _tasks.isEmpty }
     }
 
     var host: String {
@@ -175,13 +181,17 @@ extension Peer: IPeer {
     }
 
     func add(task: PeerTask) {
-        tasks.append(task)
-        if tasks.count == 1 {
-            delegate?.peerBusy(self)
-        }
-
         task.delegate = self
         task.requester = self
+
+        let isFirst = tasksLock.locked { () -> Bool in
+            _tasks.append(task)
+            return _tasks.count == 1
+        }
+
+        if isFirst {
+            delegate?.peerBusy(self)
+        }
 
         task.start()
     }
@@ -248,17 +258,21 @@ extension Peer: PeerConnectionDelegate {
 extension Peer: IPeerTaskDelegate {
     func handle(completedTask task: PeerTask) {
         log("Handling completed task: \(type(of: task))")
-        if let index = tasks.firstIndex(where: { $0 === task }) {
-            let task = tasks.remove(at: index)
-            delegate?.peer(self, didCompleteTask: task)
+        let removedTask = tasksLock.locked { _tasks.firstIndex(where: { $0 === task }).map { _tasks.remove(at: $0) } }
+
+        // The delegate goes first, as before: it may add the next task, which the reads below must see
+        if let removedTask {
+            delegate?.peer(self, didCompleteTask: removedTask)
         }
 
-        if let task = tasks.first {
+        let (nextTask, isEmpty) = tasksLock.locked { (_tasks.first, _tasks.isEmpty) }
+
+        if let nextTask {
             // Reset timer for the next task in list
-            task.resetTimer()
+            nextTask.resetTimer()
         }
 
-        if tasks.isEmpty {
+        if isEmpty {
             delegate?.peerReady(self)
         }
     }

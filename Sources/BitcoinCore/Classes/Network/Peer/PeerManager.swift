@@ -1,14 +1,19 @@
 import Foundation
 
 class PeerManager: IPeerManager {
+    private let lock = NSLock()
     private var peers: [IPeer] = []
 
+    private var peersSnapshot: [IPeer] {
+        lock.locked { peers }
+    }
+
     var totalPeersCount: Int {
-        peers.count
+        lock.locked { peers.count }
     }
 
     var connected: [IPeer] {
-        peers.filter(\.connected)
+        peersSnapshot.filter(\.connected)
     }
 
     var sorted: [IPeer] {
@@ -16,21 +21,23 @@ class PeerManager: IPeerManager {
     }
 
     var readyPeers: [IPeer] {
-        peers.filter { $0.connected && $0.ready }
+        peersSnapshot.filter { $0.connected && $0.ready }
     }
 
     func add(peer: IPeer) {
-        peers.append(peer)
+        lock.locked { peers.append(peer) }
     }
 
     func peerDisconnected(peer: IPeer) {
-        if let index = peers.firstIndex(where: { $0.equalTo(peer) }) {
-            peers.remove(at: index)
+        lock.locked {
+            if let index = peers.firstIndex(where: { $0.equalTo(peer) }) {
+                peers.remove(at: index)
+            }
         }
     }
 
     func disconnectAll() {
-        for peer in peers {
+        for peer in peersSnapshot {
             peer.disconnect(error: nil)
         }
     }

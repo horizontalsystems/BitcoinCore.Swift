@@ -12,6 +12,7 @@ class WatchedTransactionManager {
         let delegate: IWatchedTransactionDelegate
     }
 
+    private let lock = NSLock()
     private var p2ShOutputFilters = [P2ShOutputFilter]()
     private var outpointFilters = [OutpointFilter]()
     private let queue: DispatchQueue
@@ -21,7 +22,13 @@ class WatchedTransactionManager {
         self.queue = queue
     }
 
+    private var filtersSnapshot: ([P2ShOutputFilter], [OutpointFilter]) {
+        lock.locked { (p2ShOutputFilters, outpointFilters) }
+    }
+
     private func scan(transaction: FullTransaction) {
+        let (p2ShOutputFilters, outpointFilters) = filtersSnapshot
+
         for filter in p2ShOutputFilters {
             for output in transaction.outputs {
                 if output.scriptType == .p2sh, output.lockingScriptPayload == filter.hash {
@@ -44,11 +51,13 @@ class WatchedTransactionManager {
 
 extension WatchedTransactionManager: IWatchedTransactionManager {
     func add(transactionFilter: BitcoinCore.TransactionFilter, delegatedTo delegate: IWatchedTransactionDelegate) {
-        switch transactionFilter {
-        case let .p2shOutput(scriptHash):
-            p2ShOutputFilters.append(P2ShOutputFilter(hash: scriptHash, delegate: delegate))
-        case let .outpoint(transactionHash, outputIndex):
-            outpointFilters.append(OutpointFilter(transactionHash: transactionHash, outputIndex: outputIndex, delegate: delegate))
+        lock.locked {
+            switch transactionFilter {
+            case let .p2shOutput(scriptHash):
+                p2ShOutputFilters.append(P2ShOutputFilter(hash: scriptHash, delegate: delegate))
+            case let .outpoint(transactionHash, outputIndex):
+                outpointFilters.append(OutpointFilter(transactionHash: transactionHash, outputIndex: outputIndex, delegate: delegate))
+            }
         }
         bloomFilterManager?.regenerateBloomFilter()
     }
@@ -64,6 +73,7 @@ extension WatchedTransactionManager: ITransactionListener {
 
 extension WatchedTransactionManager: IBloomFilterProvider {
     func filterElements() -> [Data] {
+        let (p2ShOutputFilters, outpointFilters) = filtersSnapshot
         var elements = [Data]()
 
         for filter in p2ShOutputFilters {

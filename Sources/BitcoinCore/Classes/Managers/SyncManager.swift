@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 import HsToolKit
 
 class SyncManager {
@@ -11,16 +12,30 @@ class SyncManager {
     private let storage: IStorage
     let syncMode: BitcoinCore.SyncMode
 
+    // Guards the fields below; they are written from the main thread, event loops and the cooperative pool.
+    private let lock = NSLock()
     private var initialBestBlockHeight: Int32
     private var currentBestBlockHeight: Int32
     private var foundTransactionsCount: Int = 0
     private var forceAddedBlocksTotal: Int = 0
+    private var _syncState: BitcoinCore.KitState = .notSynced(error: BitcoinCore.StateError.notStarted)
 
-    private(set) var syncState: BitcoinCore.KitState = .notSynced(error: BitcoinCore.StateError.notStarted) {
-        didSet {
-            if !(oldValue == syncState) {
-                delegate?.kitStateUpdated(state: syncState)
+    var syncState: BitcoinCore.KitState {
+        lock.locked { _syncState }
+    }
+
+    private func set(syncState newState: BitcoinCore.KitState) {
+        let changed = lock.locked { () -> Bool in
+            guard !(_syncState == newState) else {
+                return false
             }
+
+            _syncState = newState
+            return true
+        }
+
+        if changed {
+            delegate?.kitStateUpdated(state: newState)
         }
     }
 
@@ -100,17 +115,17 @@ class SyncManager {
     private func onUnreachable() {
         if peerGroupRunning {
             peerGroup.stop()
-            syncState = .notSynced(error: ReachabilityManager.ReachabilityError.notReachable)
+            set(syncState: .notSynced(error: ReachabilityManager.ReachabilityError.notReachable))
         }
     }
 
     private func startPeerGroup() {
-        syncState = .syncingStarted
+        set(syncState: .syncingStarted)
         peerGroup.start()
     }
 
     private func startInitialSync() {
-        syncState = .apiSyncing(transactions: foundTransactionsCount)
+        set(syncState: .apiSyncing(transactions: lock.locked { foundTransactionsCount }))
         apiSyncer.sync()
     }
 
@@ -137,7 +152,7 @@ extension SyncManager: ISyncManager {
         }
 
         guard reachabilityManager.isReachable else {
-            syncState = .notSynced(error: ReachabilityManager.ReachabilityError.notReachable)
+            set(syncState: .notSynced(error: ReachabilityManager.ReachabilityError.notReachable))
             return
         }
 
@@ -145,29 +160,35 @@ extension SyncManager: ISyncManager {
     }
 
     func stop() {
-        switch syncState {
-        case .apiSyncing:
-            apiSyncer.terminate()
-        case .syncing, .synced:
+        // Terminated in every state: a Blockchair sync can still be finishing `syncLastBlock` after `onSyncSuccess`, and must not
+        // report back after the stop. `terminate()` is idempotent in both syncers.
+        apiSyncer.terminate()
+
+        if peerGroup.started {
             peerGroup.stop()
-        default: ()
         }
 
-        syncState = .notSynced(error: BitcoinCore.StateError.notStarted)
+        set(syncState: .notSynced(error: BitcoinCore.StateError.notStarted))
     }
 }
 
 extension SyncManager: IApiSyncerListener {
     func onSyncSuccess() {
-        forceAddedBlocksTotal = storage.apiBlockHashesCount
+        let apiBlockHashesCount = storage.apiBlockHashesCount
+        lock.locked { forceAddedBlocksTotal = apiBlockHashesCount }
 
         if peerGroup.started {
-            if foundTransactionsCount > 0 {
+            let hadFoundTransactions = lock.locked { () -> Bool in
+                let found = foundTransactionsCount > 0
                 foundTransactionsCount = 0
-                syncState = .syncingStarted
+                return found
+            }
+
+            if hadFoundTransactions {
+                set(syncState: .syncingStarted)
                 peerGroup.refresh()
             } else {
-                syncState = .synced
+                set(syncState: .synced)
             }
         } else {
             startPeerGroup()
@@ -175,47 +196,53 @@ extension SyncManager: IApiSyncerListener {
     }
 
     func onSyncFailed(error: Error) {
-        syncState = .notSynced(error: error)
+        set(syncState: .notSynced(error: error))
     }
 
     func transactionsFound(count: Int) {
-        foundTransactionsCount += count
-        syncState = .apiSyncing(transactions: foundTransactionsCount)
+        let total = lock.locked { () -> Int in
+            foundTransactionsCount += count
+            return foundTransactionsCount
+        }
+        set(syncState: .apiSyncing(transactions: total))
     }
 }
 
 extension SyncManager: IBlockSyncListener {
     func blocksSyncFinished() {
-        syncState = .synced
+        set(syncState: .synced)
     }
 
     func currentBestBlockHeightUpdated(height: Int32, maxBlockHeight: Int32) {
-        if currentBestBlockHeight < height {
-            currentBestBlockHeight = height
+        let (blocksDownloaded, allBlocksToDownload) = lock.locked { () -> (Int32, Int32) in
+            if currentBestBlockHeight < height {
+                currentBestBlockHeight = height
+            }
+
+            return (currentBestBlockHeight - initialBestBlockHeight, maxBlockHeight - initialBestBlockHeight)
         }
 
-        let blocksDownloaded = currentBestBlockHeight - initialBestBlockHeight
-        let allBlocksToDownload = maxBlockHeight - initialBestBlockHeight
-
         if allBlocksToDownload <= 0 || allBlocksToDownload <= blocksDownloaded {
-            syncState = .synced
+            set(syncState: .synced)
         } else {
-            syncState = .syncing(all: Int(allBlocksToDownload), downloaded: Int(blocksDownloaded))
+            set(syncState: .syncing(all: Int(allBlocksToDownload), downloaded: Int(blocksDownloaded)))
         }
     }
 
     func blockForceAdded() {
         guard case .blockchair = syncMode else {
-            syncState = .syncingStarted
+            set(syncState: .syncingStarted)
             return
         }
 
-        let forceAddedBlocks = forceAddedBlocksTotal - storage.apiBlockHashesCount
+        let apiBlockHashesCount = storage.apiBlockHashesCount
+        let forceAddedBlocksTotal = lock.locked { self.forceAddedBlocksTotal }
+        let forceAddedBlocks = forceAddedBlocksTotal - apiBlockHashesCount
 
         if forceAddedBlocksTotal == 0 || forceAddedBlocks >= forceAddedBlocksTotal {
-            syncState = .synced
+            set(syncState: .synced)
         } else {
-            syncState = .syncing(all: forceAddedBlocksTotal, downloaded: forceAddedBlocks)
+            set(syncState: .syncing(all: forceAddedBlocksTotal, downloaded: forceAddedBlocks))
         }
     }
 }

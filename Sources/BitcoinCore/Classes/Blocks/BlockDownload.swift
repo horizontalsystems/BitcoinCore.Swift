@@ -18,14 +18,30 @@ public class BlockDownload {
 
     private let subject = PassthroughSubject<InitialDownloadEvent, Never>()
 
-    private var syncedStates = [String: Bool]()
+    // Written on peersQueue only; read from event loops, TransactionSender and statusInfo. Every access goes through `lock`.
+    private let lock = NSLock()
+    private var _syncedStates = [String: Bool]()
+    private var _syncedPeers = [IPeer]()
+    private var _syncPeer: IPeer?
+
+    private var syncedStates: [String: Bool] {
+        get { lock.locked { _syncedStates } }
+        set { lock.locked { _syncedStates = newValue } }
+    }
 
     private var selectNewPeer = false
     private let peersQueue: DispatchQueue
     private let logger: Logger?
 
-    public var syncedPeers = [IPeer]()
-    public var syncPeer: IPeer?
+    public var syncedPeers: [IPeer] {
+        get { lock.locked { _syncedPeers } }
+        set { lock.locked { _syncedPeers = newValue } }
+    }
+
+    public var syncPeer: IPeer? {
+        get { lock.locked { _syncPeer } }
+        set { lock.locked { _syncPeer = newValue } }
+    }
 
     init(blockSyncer: IBlockSyncer, peerManager: IPeerManager, merkleBlockValidator: IMerkleBlockValidator,
          peersQueue: DispatchQueue = DispatchQueue(label: "io.horizontalsystems.bitcoin-core.block-download", qos: .userInitiated),

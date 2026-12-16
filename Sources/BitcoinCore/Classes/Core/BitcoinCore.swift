@@ -385,9 +385,15 @@ extension BitcoinCore: IDataProviderDelegate {
 }
 
 extension BitcoinCore: ISyncManagerDelegate {
-    func kitStateUpdated(state: KitState) {
+    func kitStateUpdated(state _: KitState) {
+        // Changes are reported from several threads and can be dispatched out of order; reading the state when the block runs on
+        // the serial queue makes the last delivery always the current state
         delegateQueue.async { [weak self] in
-            self?.delegate?.kitStateUpdated(state: state)
+            guard let self else {
+                return
+            }
+
+            delegate?.kitStateUpdated(state: syncManager.syncState)
         }
     }
 }

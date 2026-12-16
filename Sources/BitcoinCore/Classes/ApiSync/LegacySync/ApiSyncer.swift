@@ -1,3 +1,4 @@
+import Foundation
 import HdWalletKit
 import HsExtensions
 import HsToolKit
@@ -10,7 +11,9 @@ protocol IMultiAccountPublicKeyFetcher {
 class ApiSyncer {
     weak var listener: IApiSyncerListener?
 
-    private var tasks = Set<AnyTask>()
+    private let tasksLock = NSLock()
+    private var tasks = [UUID: AnyTask]()
+    private var generation = 0 // bumped by `terminate()`; a sync of an older generation stays silent and spawns nothing
 
     private let storage: IStorage
     private let blockDiscovery: BlockDiscoveryBatch
@@ -30,20 +33,23 @@ class ApiSyncer {
         self.logger = logger
     }
 
-    private func _sync() async {
+    private func _sync(generation: Int) async {
         do {
             let array = try await blockDiscovery.discoverBlockHashes()
 
             let (keys, blockHashes) = array
             let sortedUniqueBlockHashes = blockHashes.unique.sorted { a, b in a.height < b.height }
 
-            handle(keys: keys, blockHashes: sortedUniqueBlockHashes)
+            try handle(generation: generation, keys: keys, blockHashes: sortedUniqueBlockHashes)
         } catch {
-            handle(error: error)
+            handle(generation: generation, error: error)
         }
     }
 
-    private func handle(keys: [PublicKey], blockHashes: [BlockHash]) {
+    private func handle(generation: Int, keys: [PublicKey], blockHashes: [BlockHash]) throws {
+        // a terminated sync stops before writing
+        try Task.checkCancellation()
+
         var log = ""
         if let account = multiAccountPublicKeyFetcher?.currentAccount {
             log += "Account: \(account) "
@@ -57,28 +63,74 @@ class ApiSyncer {
         // If gap shift is found
         if let multiAccountFetcher = multiAccountPublicKeyFetcher {
             if blockHashes.isEmpty {
-                handleSuccess()
+                handleSuccess(generation: generation)
             } else {
                 // add hashes, increase and check next account
                 storage.add(blockHashes: blockHashes)
+
+                // a terminated sync must not advance the account of the next one
+                guard isCurrent(generation: generation) else {
+                    return
+                }
+
                 multiAccountFetcher.increaseAccount()
-                sync()
+                startTask(generation: generation)
             }
         } else {
             // just add hashes and finish
             storage.add(blockHashes: blockHashes)
-            handleSuccess()
+            handleSuccess(generation: generation)
         }
     }
 
-    private func handleSuccess() {
+    private func handleSuccess(generation: Int) {
+        guard isCurrent(generation: generation) else {
+            return
+        }
+
         apiSyncStateManager.restored = true
-        listener?.onSyncSuccess()
+        notifyIfCurrent(generation: generation) { $0.onSyncSuccess() }
     }
 
-    private func handle(error: Error) {
+    private func handle(generation: Int, error: Error) {
+        // a terminated sync fails with its cancellation; that is not an error worth saving
+        guard isCurrent(generation: generation) else {
+            return
+        }
+
         logger?.error(error, context: ["apiSync"], save: true)
-        listener?.onSyncFailed(error: error)
+        notifyIfCurrent(generation: generation) { $0.onSyncFailed(error: error) }
+    }
+
+    private func isCurrent(generation: Int) -> Bool {
+        tasksLock.locked { self.generation == generation }
+    }
+
+    /// A sync terminated by `terminate()` stays silent. The check and the call are not atomic; a callback already past the check
+    /// when `terminate()` runs is the last one of that sync.
+    private func notifyIfCurrent(generation: Int, _ notify: (IApiSyncerListener) -> Void) {
+        guard isCurrent(generation: generation), let listener else {
+            return
+        }
+
+        notify(listener)
+    }
+
+    /// Creates and stores a task for `generation`, unless that generation was terminated. The task is created and stored under the
+    /// lock, so its own removal (which takes the lock) cannot run before it is stored; creating a Task does not run its body.
+    private func startTask(generation: Int) {
+        let id = UUID()
+
+        tasksLock.locked {
+            guard self.generation == generation else {
+                return
+            }
+
+            tasks[id] = AnyTask(Task { [weak self] in
+                await self?._sync(generation: generation)
+                self?.removeTask(id: id)
+            })
+        }
     }
 }
 
@@ -88,10 +140,23 @@ extension ApiSyncer: IApiSyncer {
     }
 
     func sync() {
-        Task { [weak self] in await self?._sync() }.store(in: &tasks)
+        startTask(generation: tasksLock.locked { generation })
     }
 
     func terminate() {
-        tasks = Set()
+        // cancelled when released, outside the lock
+        let terminatedTasks = tasksLock.locked { () -> [UUID: AnyTask] in
+            generation += 1
+            let current = tasks
+            tasks = [:]
+            return current
+        }
+        _ = terminatedTasks
+    }
+
+    private func removeTask(id: UUID) {
+        // released (and so cancelled, a no-op for a finished task) outside the lock
+        let finishedTask = tasksLock.locked { tasks.removeValue(forKey: id) }
+        _ = finishedTask
     }
 }
