@@ -64,7 +64,14 @@ class BlockSyncer {
     private func handlePartialBlocks() throws {
         // read before fillGap: a TransactionSyncer failure while it runs keeps the flag set
         let generation = state.partialBlocksGeneration
-        try publicKeyManager.fillGap()
+
+        do {
+            try publicKeyManager.fillGap()
+        } catch _ as BitcoinCore.PublicKeySourceError {
+            // The known accounts are filled and watched, and sync goes on with them. Kept partial, the same blocks would be
+            // downloaded again and again until the key of the look-ahead account arrives.
+        }
+
         state.clearPartialBlocks(ifUnchangedSince: generation)
     }
 }

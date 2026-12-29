@@ -1064,6 +1064,37 @@ extension GrdbStorage: IStorage {
         }
     }
 
+    public func add(createdTransaction transaction: FullTransaction, checksInputs: Bool, commitCheck: () throws -> Void) throws {
+        // One write: writes are serial, so no other transaction can be stored between the checks and the insert, and a check
+        // that throws rolls the write back.
+        try dbPool.write { db in
+            try commitCheck()
+
+            if checksInputs {
+                for input in transaction.inputs {
+                    let spendersCount = try Input
+                        .filter(Input.Columns.previousOutputTxHash == input.previousOutputTxHash)
+                        .filter(Input.Columns.previousOutputIndex == input.previousOutputIndex)
+                        .fetchCount(db)
+
+                    // the same conditions the outputs were selected under: stored, and of a transaction that conflicts with no other
+                    guard spendersCount == 0,
+                          try _previousOutput(ofInput: input, db: db) != nil,
+                          let fundingTransaction = try Transaction.filter(Transaction.Columns.dataHash == input.previousOutputTxHash).fetchOne(db),
+                          fundingTransaction.conflictingTxHash == nil
+                    else {
+                        throw BitcoinCore.SendError.inputsAlreadySpent
+                    }
+                }
+            }
+
+            try _add(transaction: transaction, db: db)
+
+            // the last point before the commit: a throw here still rolls everything back
+            try commitCheck()
+        }
+    }
+
     public func update(transaction: FullTransaction) throws {
         _ = try dbPool.write { db in
             try _update(transaction: transaction, db: db)

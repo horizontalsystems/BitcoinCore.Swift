@@ -30,10 +30,10 @@ extension WatchPublicKeyFetcher: IPublicKeyFetcher {
 }
 
 class MultiAccountPublicKeyFetcher {
-    private let hdWallet: HDWallet
+    private let hdWallet: IHDWallet
     private(set) var currentAccount: Int = 0
 
-    init(hdWallet: HDWallet) {
+    init(hdWallet: IHDWallet) {
         self.hdWallet = hdWallet
     }
 }

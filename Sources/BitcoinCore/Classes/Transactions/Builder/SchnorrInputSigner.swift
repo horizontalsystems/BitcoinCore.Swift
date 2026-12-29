@@ -1,35 +1,24 @@
 import Foundation
-import HdWalletKit
 import HsCryptoKit
 import HsExtensions
 
-class SchnorrInputSigner {
-    enum SignError: Error {
-        case noPreviousOutput
-        case noPreviousOutputAddress
-        case noPrivateKey
-    }
-
-    let hdWallet: IPrivateHDWallet
-
-    init(hdWallet: IPrivateHDWallet) {
-        self.hdWallet = hdWallet
-    }
-}
+class SchnorrInputSigner {}
 
 extension SchnorrInputSigner: IInputSigner {
-    func sigScriptData(transaction: Transaction, inputsToSign: [InputToSign], outputs: [Output], index: Int) throws -> [Data] {
-        let input = inputsToSign[index]
-        let pubKey = input.previousOutputPublicKey
-
-        guard let privateKeyData = try? hdWallet.privateKeyData(account: pubKey.account, index: pubKey.index, external: pubKey.external) else {
-            throw SignError.noPrivateKey
-        }
-
+    func signingRequest(transaction: Transaction, inputsToSign: [InputToSign], outputs: [Output], index: Int) throws -> InputSigningRequest {
+        let pubKey = inputsToSign[index].previousOutputPublicKey
         let serializedTransaction = try TransactionSerializer.serializedForTaprootSignature(transaction: transaction, inputsToSign: inputsToSign, outputs: outputs, inputIndex: index)
 
-        let signatureHash = try SchnorrHelper.hashTweak(data: serializedTransaction, tag: "TapSighash")
-        let signature = try SchnorrHelper.sign(data: signatureHash, privateKey: privateKeyData, publicKey: pubKey.raw)
+        return try InputSigningRequest(
+            publicKey: pubKey.raw, account: pubKey.account, index: pubKey.index, external: pubKey.external,
+            digest: SchnorrHelper.hashTweak(data: serializedTransaction, tag: "TapSighash"), scheme: .schnorrTaprootKeyPath
+        )
+    }
+
+    func sigScriptData(signature: Data, request: InputSigningRequest, inputToSign _: InputToSign, index: Int) throws -> [Data] {
+        guard InputSignatureValidator.isValidTaprootKeyPathSignature(signature, digest: request.digest, publicKey: request.publicKey) else {
+            throw BitcoinCore.SendError.invalidSignature(inputIndex: index)
+        }
 
         return [signature]
     }

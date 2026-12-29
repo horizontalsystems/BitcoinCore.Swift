@@ -16,6 +16,8 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/attaswift/BigInt.git", .upToNextMajor(from: "5.0.0")),
         .package(url: "https://github.com/groue/GRDB.swift.git", .upToNextMajor(from: "6.0.0")),
+        // pinned exactly as HsCryptoKit pins it; used for signature verification
+        .package(url: "https://github.com/GigaBitcoin/secp256k1.swift.git", .exact("0.10.0")),
 
         .package(url: "https://github.com/horizontalsystems/Checkpoints.git", .upToNextMajor(from: "1.0.0")),
         .package(url: "https://github.com/horizontalsystems/HdWalletKit.Swift.git", .upToNextMajor(from: "1.2.1")),
@@ -34,12 +36,14 @@ let package = Package(
                 .product(name: "HsCryptoKit", package: "HsCryptoKit.Swift"),
                 .product(name: "HsExtensions", package: "HsExtensions.Swift"),
                 .product(name: "HsToolKit", package: "HsToolKit.Swift"),
+                .product(name: "secp256k1", package: "secp256k1.swift"),
             ]
         ),
         .testTarget(
             name: "BitcoinCoreTests",
             dependencies: [
                 "BitcoinCore",
+                .product(name: "secp256k1", package: "secp256k1.swift"),
             ]
         ),
     ]

@@ -45,6 +45,8 @@ extension TransactionSyncer: ITransactionSyncer {
         if needToUpdateBloomFilter {
             do {
                 try publicKeyManager.fillGap()
+            } catch _ as BitcoinCore.PublicKeySourceError {
+                // the known accounts are filled and watched; sync goes on with them until the missing account key arrives
             } catch {
                 // The bloom filter stays stale: blocks downloaded from now on are marked partial, and BlockSyncer
                 // fills the gap again and downloads them again once storage works

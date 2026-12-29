@@ -13,6 +13,9 @@ public class MutableTransaction {
 
     private(set) var pluginData = [UInt8: Data]()
 
+    private let sendLock = NSLock()
+    private var sendClaimed = false
+
     var pluginDataOutputSize: Int {
         pluginData.count > 0 ? 1 + pluginData.reduce(into: 0) { $0 += 1 + $1.value.count } : 0 // OP_RETURN (PLUGIN_ID PLUGIN_DATA)
     }
@@ -29,6 +32,25 @@ public class MutableTransaction {
 
     func add(inputToSign: InputToSign) {
         inputsToSign.append(inputToSign)
+    }
+
+    /// False when a send of this transaction is in flight or has stored it.
+    func claimSend() -> Bool {
+        sendLock.lock()
+        defer { sendLock.unlock() }
+
+        guard !sendClaimed else {
+            return false
+        }
+
+        sendClaimed = true
+        return true
+    }
+
+    func releaseSend() {
+        sendLock.lock()
+        sendClaimed = false
+        sendLock.unlock()
     }
 
     public func build() -> FullTransaction {

@@ -12,7 +12,7 @@ public class BitcoinCore {
     private let restoreKeyConverterChain: RestoreKeyConverterChain
     private let unspentOutputSelector: UnspentOutputSelectorChain
 
-    private let transactionCreator: ITransactionCreator?
+    private let transactionCreator: (ITransactionCreator & IAsyncTransactionCreator)?
     private let transactionBuilder: ITransactionBuilder?
     private let transactionFeeCalculator: ITransactionFeeCalculator?
     private let replacementTransactionBuilder: ReplacementTransactionBuilder?
@@ -86,7 +86,7 @@ public class BitcoinCore {
          peerGroup: IPeerGroup, initialDownload: IInitialDownload, bloomFilterLoader: BloomFilterLoader, transactionSyncer: ITransactionSyncer,
          publicKeyManager: IPublicKeyManager, addressConverter: AddressConverterChain, restoreKeyConverterChain: RestoreKeyConverterChain,
          unspentOutputSelector: UnspentOutputSelectorChain,
-         transactionCreator: ITransactionCreator?, transactionFeeCalculator: ITransactionFeeCalculator?, transactionBuilder: ITransactionBuilder?, replacementTransactionBuilder: ReplacementTransactionBuilder?, dustCalculator: IDustCalculator?,
+         transactionCreator: (ITransactionCreator & IAsyncTransactionCreator)?, transactionFeeCalculator: ITransactionFeeCalculator?, transactionBuilder: ITransactionBuilder?, replacementTransactionBuilder: ReplacementTransactionBuilder?, dustCalculator: IDustCalculator?,
          paymentAddressParser: IPaymentAddressParser, networkMessageParser: NetworkMessageParser, networkMessageSerializer: NetworkMessageSerializer,
          syncManager: SyncManager, pluginManager: IPluginManager, watchedTransactionManager: IWatchedTransactionManager, purpose: Purpose,
          peerManager: IPeerManager, logger: Logger? = nil)
@@ -176,6 +176,7 @@ public extension BitcoinCore {
         try addressConverter.convert(lockingScriptPayload: hash, type: scriptType)
     }
 
+    @available(*, deprecated, message: "Use the async variant. This one throws SendError.asyncSignerRequired when the kit was built with an external input signer.")
     func send(params: SendParameters) throws -> FullTransaction {
         guard let transactionCreator else {
             throw CoreError.readOnlyCore
@@ -184,6 +185,16 @@ public extension BitcoinCore {
         return try transactionCreator.create(params: params)
     }
 
+    func send(params: SendParameters) async throws -> FullTransaction {
+        guard let transactionCreator else {
+            throw CoreError.readOnlyCore
+        }
+
+        // the caller's parameters are read once, here: an overlapping call cannot change what this one builds and signs
+        return try await transactionCreator.create(params: params.copy())
+    }
+
+    @available(*, deprecated, message: "Use the async variant. This one throws SendError.asyncSignerRequired when the kit was built with an external input signer.")
     internal func redeem(from unspentOutput: UnspentOutput, params: SendParameters) throws -> FullTransaction {
         guard let transactionCreator else {
             throw CoreError.readOnlyCore
@@ -192,12 +203,29 @@ public extension BitcoinCore {
         return try transactionCreator.create(from: unspentOutput, params: params)
     }
 
+    internal func redeem(from unspentOutput: UnspentOutput, params: SendParameters) async throws -> FullTransaction {
+        guard let transactionCreator else {
+            throw CoreError.readOnlyCore
+        }
+
+        return try await transactionCreator.create(from: unspentOutput, params: params.copy())
+    }
+
+    @available(*, deprecated, message: "Use the async variant. This one throws SendError.asyncSignerRequired when the kit was built with an external input signer.")
     func signedTransaction(params: SendParameters) throws -> FullTransaction {
         guard let transactionCreator else {
             throw CoreError.readOnlyCore
         }
 
         return try transactionCreator.signedTransaction(params: params)
+    }
+
+    func signedTransaction(params: SendParameters) async throws -> FullTransaction {
+        guard let transactionCreator else {
+            throw CoreError.readOnlyCore
+        }
+
+        return try await transactionCreator.signedTransaction(params: params.copy())
     }
 
     func validate(address: String, pluginData: [UInt8: IPluginData] = [:]) throws {
@@ -297,12 +325,34 @@ public extension BitcoinCore {
         return ReplacementTransaction(mutableTransaction: mutableTransaction, info: info, replacedTransactionHashes: descendantTransactionHashes)
     }
 
+    @available(*, deprecated, message: "Use the async variant. This one throws SendError.asyncSignerRequired when the kit was built with an external input signer.")
     func send(replacementTransaction: ReplacementTransaction) throws -> FullTransaction {
         guard let transactionCreator else {
             throw CoreError.readOnlyCore
         }
 
         return try transactionCreator.create(from: replacementTransaction.mutableTransaction)
+    }
+
+    func send(replacementTransaction: ReplacementTransaction) async throws -> FullTransaction {
+        guard let transactionCreator else {
+            throw CoreError.readOnlyCore
+        }
+
+        return try await transactionCreator.create(from: replacementTransaction.mutableTransaction)
+    }
+
+    /// Call after the `IHDPublicKeySource` of this kit learns an account public key it did not have: the keys of that account are
+    /// derived and watched, and a sync that stopped because that key was missing starts again. A kit that was stopped stays stopped.
+    func publicKeysUpdated() {
+        do {
+            try publicKeyManager.fillGap()
+        } catch {
+            // retried on the next sync, as any other failure to fill the gap
+            logger?.errorSavedIfStorage(error, context: ["BitcoinCore", "publicKeysUpdated"])
+        }
+
+        syncManager.publicKeysUpdated()
     }
 
     func replacmentTransactionInfo(transactionHash: String, type: ReplacementType) -> (originalTransactionSize: Int, feeRange: Range<Int>)? {
@@ -483,6 +533,25 @@ public extension BitcoinCore {
     enum StateError: Error {
         case notStarted
     }
+
+    enum SendError: Error, Equatable {
+        /// A synchronous send method was called on a kit built with an external input signer.
+        case asyncSignerRequired
+        /// The input signer returned a number of signatures other than one per input.
+        case invalidSignaturesCount(expected: Int, actual: Int)
+        /// The signature the input signer returned for this input is malformed, not canonical, or not valid for the input's public key and signature hash.
+        case invalidSignature(inputIndex: Int)
+        /// While the input signer worked, an input of the transaction was spent by another transaction of this wallet, or the output it
+        /// spends was removed with its transaction, or that transaction came into conflict with another. Nothing was stored or broadcast.
+        case inputsAlreadySpent
+    }
+
+    enum PublicKeySourceError: Error, Equatable {
+        /// The `IHDPublicKeySource` does not have the extended public key of this account yet. It was requested.
+        case accountPublicKeyNotAvailable(account: Int)
+        /// The key the `IHDPublicKeySource` returned is not the account-level key `m/purpose'/coin'/account'`.
+        case invalidAccountPublicKey(account: Int)
+    }
 }
 
 public extension BitcoinCore {
@@ -548,6 +617,15 @@ public class SendParameters {
         self.pluginData = pluginData
         self.utxoFilters = utxoFilters
         self.changeToFirstInput = changeToFirstInput
+    }
+
+    func copy() -> SendParameters {
+        let copy = SendParameters(
+            address: address, value: value, feeRate: feeRate, sortType: sortType, senderPay: senderPay, rbfEnabled: rbfEnabled, memo: memo,
+            unspentOutputs: unspentOutputs, pluginData: pluginData, utxoFilters: utxoFilters, changeToFirstInput: changeToFirstInput
+        )
+        copy.maxOutputsCountForInputs = maxOutputsCountForInputs
+        return copy
     }
 }
 

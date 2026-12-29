@@ -11,6 +11,8 @@ public class BitcoinCoreBuilder {
     // required parameters
     private var extendedKey: HDExtendedKey?
     private var watchAddressPublicKey: WatchAddressPublicKey?
+    private var publicKeySource: IHDPublicKeySource?
+    private var inputSigner: ITransactionInputSigner?
     private var purpose: Purpose?
     private var network: INetwork?
     private var paymentAddressParser: IPaymentAddressParser?
@@ -41,6 +43,20 @@ public class BitcoinCoreBuilder {
 
     public func set(watchAddressPublicKey: WatchAddressPublicKey?) -> BitcoinCoreBuilder {
         self.watchAddressPublicKey = watchAddressPublicKey
+        return self
+    }
+
+    /// Account public keys of a wallet whose private keys stay outside the kit. It replaces a master private key given to `set(extendedKey:)`:
+    /// the kit discovers the same accounts and stores the same public keys. Setting both is not supported.
+    @discardableResult public func set(publicKeySource: IHDPublicKeySource?) -> BitcoinCoreBuilder {
+        self.publicKeySource = publicKeySource
+        return self
+    }
+
+    /// Signs the inputs of the transactions the kit builds. With it the kit can send from a public-key source or an account-level
+    /// extended public key. It takes precedence over the private key of `set(extendedKey:)`.
+    @discardableResult public func set(inputSigner: ITransactionInputSigner?) -> BitcoinCoreBuilder {
+        self.inputSigner = inputSigner
         return self
     }
 
@@ -175,10 +191,28 @@ public class BitcoinCoreBuilder {
         let blockHashScanHelper: IBlockHashScanHelper
 
         if let watchAddressPublicKey {
+            // a watched address is stored without its public key, so nothing can be signed for it
+            guard publicKeySource == nil, inputSigner == nil else {
+                throw BuildError.notSupported
+            }
+
             let manager = try WatchAddressPublicKeyManager(storage: storage, publicKey: watchAddressPublicKey, restoreKeyConverter: restoreKeyConverterChain)
             publicKeyManager = manager
             publicKeyFetcher = manager
             blockHashScanHelper = WatchAddressBlockHashScanHelper()
+        } else if let publicKeySource {
+            guard extendedKey == nil else {
+                throw BuildError.notSupported
+            }
+
+            let wallet = SourcedPublicWallet(source: publicKeySource)
+            // without the first account there is no receive address; the source must have it before the kit is created
+            _ = try wallet.publicKey(account: 0, index: 0, external: true)
+            let fetcher = MultiAccountPublicKeyFetcher(hdWallet: wallet)
+            publicKeyFetcher = fetcher
+            multiAccountPublicKeyFetcher = fetcher
+            publicKeyManager = PublicKeyManager.instance(storage: storage, hdWallet: wallet, gapLimit: 20, restoreKeyConverter: restoreKeyConverterChain, logger: logger)
+            blockHashScanHelper = BlockHashScanHelper()
         } else if let extendedKey {
             switch extendedKey {
             case let .private(privateKey):
@@ -308,16 +342,16 @@ public class BitcoinCoreBuilder {
         var transactionCreator: TransactionCreator?
         var replacementTransactionBuilder: ReplacementTransactionBuilder?
 
-        if let hdWallet {
-            let ecdsaInputSigner = EcdsaInputSigner(hdWallet: hdWallet, network: network)
-            let schnorrInputSigner = SchnorrInputSigner(hdWallet: hdWallet)
+        if let inputSigner = inputSigner ?? hdWallet.map({ HDWalletInputSigner(hdWallet: $0) }) {
+            let ecdsaInputSigner = EcdsaInputSigner(network: network)
+            let schnorrInputSigner = SchnorrInputSigner()
             let transactionSizeCalculatorInstance = TransactionSizeCalculator()
             let dustCalculatorInstance = DustCalculator(dustRelayTxFee: network.dustRelayTxFee, sizeCalculator: transactionSizeCalculatorInstance)
             let recipientSetter = RecipientSetter(addressConverter: addressConverter, pluginManager: pluginManager)
             let outputSetter = OutputSetter(outputSorterFactory: transactionDataSorterFactory, factory: factory)
             let inputSetter = InputSetter(unspentOutputSelector: unspentOutputSelector, transactionSizeCalculator: transactionSizeCalculatorInstance, addressConverter: addressConverter, publicKeyManager: publicKeyManager, factory: factory, pluginManager: pluginManager, dustCalculator: dustCalculatorInstance, changeScriptType: purpose.scriptType, inputSorterFactory: transactionDataSorterFactory)
             let lockTimeSetter = LockTimeSetter(storage: storage)
-            let transactionSigner = TransactionSigner(ecdsaInputSigner: ecdsaInputSigner, schnorrInputSigner: schnorrInputSigner)
+            let transactionSigner = TransactionSigner(ecdsaInputSigner: ecdsaInputSigner, schnorrInputSigner: schnorrInputSigner, inputSigner: inputSigner)
             let _transactionBuilder = TransactionBuilder(recipientSetter: recipientSetter, inputSetter: inputSetter, lockTimeSetter: lockTimeSetter, outputSetter: outputSetter)
             transactionBuilder = _transactionBuilder
             transactionFeeCalculator = TransactionFeeCalculator(recipientSetter: recipientSetter, inputSetter: inputSetter, changeScriptType: purpose.scriptType)

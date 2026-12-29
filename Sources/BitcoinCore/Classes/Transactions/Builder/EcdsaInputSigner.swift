@@ -1,44 +1,41 @@
 import Foundation
-import HdWalletKit
 import HsCryptoKit
 import HsExtensions
 
 class EcdsaInputSigner {
-    enum SignError: Error {
-        case noPreviousOutput
-        case noPreviousOutputAddress
-        case noPrivateKey
-    }
-
-    let hdWallet: IPrivateHDWallet
     let network: INetwork
 
-    init(hdWallet: IPrivateHDWallet, network: INetwork) {
-        self.hdWallet = hdWallet
+    init(network: INetwork) {
         self.network = network
     }
 }
 
 extension EcdsaInputSigner: IInputSigner {
-    func sigScriptData(transaction: Transaction, inputsToSign: [InputToSign], outputs: [Output], index: Int) throws -> [Data] {
+    func signingRequest(transaction: Transaction, inputsToSign: [InputToSign], outputs: [Output], index: Int) throws -> InputSigningRequest {
         let input = inputsToSign[index]
         let previousOutput = input.previousOutput
         let pubKey = input.previousOutputPublicKey
-        let publicKey = pubKey.raw
-
-        guard let privateKeyData = try? hdWallet.privateKeyData(account: pubKey.account, index: pubKey.index, external: pubKey.external) else {
-            throw SignError.noPrivateKey
-        }
         let witness = previousOutput.scriptType == .p2wpkh || previousOutput.scriptType == .p2wpkhSh
 
         var serializedTransaction = try TransactionSerializer.serializedForSignature(transaction: transaction, inputsToSign: inputsToSign, outputs: outputs, inputIndex: index, forked: witness || network.sigHash.forked)
         serializedTransaction += UInt32(network.sigHash.value)
-        let signatureHash = Crypto.doubleSha256(serializedTransaction)
-        let signature = try Crypto.sign(data: signatureHash, privateKey: privateKeyData) + Data([network.sigHash.value])
 
-        switch previousOutput.scriptType {
+        return InputSigningRequest(
+            publicKey: pubKey.raw, account: pubKey.account, index: pubKey.index, external: pubKey.external,
+            digest: Crypto.doubleSha256(serializedTransaction), scheme: .ecdsa
+        )
+    }
+
+    func sigScriptData(signature: Data, request: InputSigningRequest, inputToSign: InputToSign, index: Int) throws -> [Data] {
+        guard let derSignature = InputSignatureValidator.derEncodedEcdsaSignature(compact: signature, digest: request.digest, publicKey: request.publicKey) else {
+            throw BitcoinCore.SendError.invalidSignature(inputIndex: index)
+        }
+
+        let signature = derSignature + Data([network.sigHash.value])
+
+        switch inputToSign.previousOutput.scriptType {
         case .p2pk: return [signature]
-        default: return [signature, publicKey]
+        default: return [signature, request.publicKey]
         }
     }
 }

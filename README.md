@@ -11,6 +11,7 @@ Being an SPV client, `BitcoinCore.Swift` downloads and validates all the block h
 - [x] `P2PK`, `P2PKH`, `P2SH-P2WPKH`, `P2WPKH` outputs support.
 - [x] Restoring with mnemonic seed. (Generated from private seed phrase)
 - [x] Restoring with [BIP32](https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki) extended public key. (This becomes a `Watch account` unable to spend funds)
+- [x] External signing: built from account public keys (`IHDPublicKeySource`) and an input signer (`ITransactionInputSigner`), the kit sends without ever holding a seed or a private key.
 - [x] Quick initial restore over node API. (optional)
 - [x] Handling transaction (Replacement)/(Doube spend)/(Failure by expiration)
 - [x] Optimized UTXO selection when spending coins.

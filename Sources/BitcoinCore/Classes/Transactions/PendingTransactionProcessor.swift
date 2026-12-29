@@ -2,6 +2,15 @@ import Foundation
 import HsToolKit
 
 class PendingTransactionProcessor {
+    /// What the async send path asks of the write that stores a created transaction. The synchronous sends ask nothing.
+    struct CommitChecks: Equatable {
+        /// False for a replacement, which spends the outputs the replaced transaction spends.
+        let checksInputs: Bool
+    }
+
+    /// Set by the async send path for the duration of `processCreated`.
+    @TaskLocal static var commitChecks: CommitChecks?
+
     private let storage: IStorage
     private let extractor: ITransactionExtractor
     private let publicKeyManager: IPublicKeyManager
@@ -152,7 +161,16 @@ extension PendingTransactionProcessor: IPendingTransactionProcessor {
 
         try extractor.extract(transaction: transaction)
         logger.debug("Saving in storage", context: ["Send", transaction.uid], save: true)
-        try storage.add(transaction: transaction)
+
+        if let commitChecks = Self.commitChecks {
+            // Decided inside the write that stores the transaction: a send cancelled before the write began, or whose inputs
+            // were spent or lost their funding output while the signer worked, stores and broadcasts nothing.
+            try storage.add(createdTransaction: transaction, checksInputs: commitChecks.checksInputs, commitCheck: {
+                try Task.checkCancellation()
+            })
+        } else {
+            try storage.add(transaction: transaction)
+        }
         listener?.onUpdate(updated: [], inserted: [transaction.header], inBlock: nil)
 
         if irregularOutputFinder.hasIrregularOutput(outputs: transaction.outputs) {

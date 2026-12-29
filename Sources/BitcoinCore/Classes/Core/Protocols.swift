@@ -135,6 +135,11 @@ public protocol IStorage: IOutputStorage {
     func newTransaction(byHash: Data) throws -> Transaction?
     func relayedTransactionExists(byHash: Data) throws -> Bool
     func add(transaction: FullTransaction) throws
+    /// Stores a transaction this wallet created, as one write. `commitCheck` runs once the write has begun and again right before it
+    /// commits, and aborts it by throwing. With `checksInputs`, the write is refused with `BitcoinCore.SendError.inputsAlreadySpent`
+    /// when another stored transaction spends the output an input spends, or that output or its transaction is no longer stored,
+    /// or its transaction conflicts with another one.
+    func add(createdTransaction: FullTransaction, checksInputs: Bool, commitCheck: () throws -> Void) throws
     func update(transaction: FullTransaction) throws
     func update(transaction: Transaction) throws
     func fullInfo(forTransactions: [TransactionWithBlock]) throws -> [FullTransactionForInfo]
@@ -395,6 +400,13 @@ public protocol ITransactionCreator {
     func signedTransaction(params: SendParameters) throws -> FullTransaction
 }
 
+protocol IAsyncTransactionCreator {
+    func create(params: SendParameters) async throws -> FullTransaction
+    func create(from: UnspentOutput, params: SendParameters) async throws -> FullTransaction
+    func create(from mutableTransaction: MutableTransaction) async throws -> FullTransaction
+    func signedTransaction(params: SendParameters) async throws -> FullTransaction
+}
+
 protocol ITransactionBuilder {
     func buildTransaction(params: SendParameters) throws -> MutableTransaction
     func buildTransaction(from: UnspentOutput, params: SendParameters) throws -> MutableTransaction
@@ -420,7 +432,8 @@ public protocol IBlockchainDataListener: AnyObject {
 }
 
 protocol IInputSigner {
-    func sigScriptData(transaction: Transaction, inputsToSign: [InputToSign], outputs: [Output], index: Int) throws -> [Data]
+    func signingRequest(transaction: Transaction, inputsToSign: [InputToSign], outputs: [Output], index: Int) throws -> InputSigningRequest
+    func sigScriptData(signature: Data, request: InputSigningRequest, inputToSign: InputToSign, index: Int) throws -> [Data]
 }
 
 public protocol ITransactionSizeCalculator {
@@ -677,6 +690,7 @@ protocol ILockTimeSetter {
 
 protocol ITransactionSigner {
     func sign(mutableTransaction: MutableTransaction) throws
+    func sign(mutableTransaction: MutableTransaction) async throws
 }
 
 public protocol IPluginData {}
@@ -690,4 +704,25 @@ protocol ITransactionDataSorterFactory {
 protocol ITransactionDataSorter {
     func sort(outputs: [Output]) -> [Output]
     func sort(unspentOutputs: [UnspentOutput]) -> [UnspentOutput]
+}
+
+public extension IStorage {
+    /// For a storage without a write of its own for this: the same checks, not atomic with the insert.
+    func add(createdTransaction transaction: FullTransaction, checksInputs: Bool, commitCheck: () throws -> Void) throws {
+        try commitCheck()
+
+        if checksInputs {
+            for input in transaction.inputs {
+                guard try previousOutput(ofInput: input) != nil,
+                      let fundingTransaction = try self.transaction(byHash: input.previousOutputTxHash), fundingTransaction.conflictingTxHash == nil,
+                      try inputsUsing(previousOutputTxHash: input.previousOutputTxHash, previousOutputIndex: input.previousOutputIndex).isEmpty
+                else {
+                    throw BitcoinCore.SendError.inputsAlreadySpent
+                }
+            }
+        }
+
+        try commitCheck()
+        try add(transaction: transaction)
+    }
 }

@@ -22,6 +22,10 @@ class SyncManager {
     private var _syncState: BitcoinCore.KitState = .notSynced(error: BitcoinCore.StateError.notStarted)
     // `_syncState`'s comparison key, kept beside it so no error is formatted under the lock
     private var _syncStateKey = SyncManager.comparisonKey(.notSynced(error: BitcoinCore.StateError.notStarted))
+    // account keys arrived while a sync attempt was running: that attempt may already be failing for a key that has just arrived
+    private var publicKeysUpdatedDuringSync = false
+    // An API sync stopped for a missing account key. Kept apart from the state, which peer progress may have replaced since.
+    private var apiSyncWaitingForPublicKey = false
 
     var syncState: BitcoinCore.KitState {
         lock.locked { _syncState }
@@ -38,11 +42,14 @@ class SyncManager {
         }
     }
 
-    private func set(syncState newState: BitcoinCore.KitState) {
+    /// `transition` runs under the lock together with the state change, whether or not the state differs.
+    private func set(syncState newState: BitcoinCore.KitState, transition: (() -> Void)? = nil) {
         // formatted outside the lock: an error's description can be arbitrary code
         let newKey = Self.comparisonKey(newState)
 
         let changed = lock.locked { () -> Bool in
+            transition?()
+
             guard _syncStateKey != newKey else {
                 return false
             }
@@ -149,6 +156,11 @@ class SyncManager {
     }
 
     private func startSync() {
+        lock.locked {
+            publicKeysUpdatedDuringSync = false
+            apiSyncWaitingForPublicKey = false
+        }
+
         let willSync: Bool
 
         do {
@@ -202,7 +214,46 @@ extension SyncManager: ISyncManager {
             peerGroup.stop()
         }
 
+        lock.locked {
+            publicKeysUpdatedDuringSync = false
+            apiSyncWaitingForPublicKey = false
+        }
         set(syncState: .notSynced(error: BitcoinCore.StateError.notStarted))
+    }
+
+    /// Starts again a sync that stopped for a missing account key. An update that arrives while an attempt is still running is
+    /// remembered, and used if that attempt then fails for a missing key. A stopped manager stays stopped.
+    func publicKeysUpdated() {
+        let resume = lock.locked { () -> Bool in
+            if apiSyncWaitingForPublicKey {
+                // One of several updates that arrive together claims the restart. An unreachable network leaves the sync
+                // waiting: it starts when the network returns, or on the next update.
+                guard reachabilityManager.isReachable else {
+                    return false
+                }
+
+                apiSyncWaitingForPublicKey = false
+                return true
+            }
+
+            if case .notSynced = _syncState {
+                return false
+            }
+
+            publicKeysUpdatedDuringSync = true
+            return false
+        }
+
+        if resume {
+            startSync()
+        }
+    }
+
+    /// An unreachable network leaves the sync waiting: it starts when the network returns, or on the next update.
+    private func resumeApiSync() {
+        if reachabilityManager.isReachable {
+            startSync()
+        }
     }
 }
 
@@ -238,7 +289,20 @@ extension SyncManager: IApiSyncerListener {
     }
 
     func onSyncFailed(error: Error) {
-        set(syncState: .notSynced(error: error))
+        let missingKey = error is BitcoinCore.PublicKeySourceError
+        var retry = false
+
+        // One transition: the failure is published, the wait for the key is recorded, and an update that arrived during the
+        // attempt is consumed. An update that arrives after it finds the wait recorded.
+        set(syncState: .notSynced(error: error)) {
+            retry = missingKey && self.publicKeysUpdatedDuringSync
+            self.publicKeysUpdatedDuringSync = false
+            self.apiSyncWaitingForPublicKey = missingKey
+        }
+
+        if retry {
+            resumeApiSync()
+        }
     }
 
     func transactionsFound(count: Int) {

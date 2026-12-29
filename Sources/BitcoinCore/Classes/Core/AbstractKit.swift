@@ -41,22 +41,46 @@ open class AbstractKit {
         try bitcoinCore.transaction(hash: hash)
     }
 
+    @available(*, deprecated, message: "Use the async variant. This one throws BitcoinCore.SendError.asyncSignerRequired when the kit was built with an external input signer.")
     open func send(params: SendParameters) throws -> FullTransaction {
         try bitcoinCore.send(params: params)
     }
 
+    open func send(params: SendParameters) async throws -> FullTransaction {
+        try await bitcoinCore.send(params: params)
+    }
+
+    @available(*, deprecated, message: "Use the async variant. This one throws BitcoinCore.SendError.asyncSignerRequired when the kit was built with an external input signer.")
     public func send(to hash: Data, scriptType: ScriptType, params: SendParameters) throws -> FullTransaction {
         params.address = try bitcoinCore.address(fromHash: hash, scriptType: scriptType).stringValue
 
         return try bitcoinCore.send(params: params)
     }
 
+    public func send(to hash: Data, scriptType: ScriptType, params: SendParameters) async throws -> FullTransaction {
+        // The address goes into a copy: overlapping sends that share one `SendParameters` must not see each other's recipient
+        let params = params.copy()
+        params.address = try bitcoinCore.address(fromHash: hash, scriptType: scriptType).stringValue
+
+        return try await bitcoinCore.send(params: params)
+    }
+
+    @available(*, deprecated, message: "Use the async variant. This one throws BitcoinCore.SendError.asyncSignerRequired when the kit was built with an external input signer.")
     public func redeem(from unspentOutput: UnspentOutput, params: SendParameters) throws -> FullTransaction {
         try bitcoinCore.redeem(from: unspentOutput, params: params)
     }
 
+    public func redeem(from unspentOutput: UnspentOutput, params: SendParameters) async throws -> FullTransaction {
+        try await bitcoinCore.redeem(from: unspentOutput, params: params)
+    }
+
+    @available(*, deprecated, message: "Use the async variant. This one throws BitcoinCore.SendError.asyncSignerRequired when the kit was built with an external input signer.")
     open func signedTransaction(params: SendParameters) throws -> FullTransaction {
         try bitcoinCore.signedTransaction(params: params)
+    }
+
+    open func signedTransaction(params: SendParameters) async throws -> FullTransaction {
+        try await bitcoinCore.signedTransaction(params: params)
     }
 
     open func validate(address: String, pluginData: [UInt8: IPluginData] = [:]) throws {
@@ -142,8 +166,18 @@ open class AbstractKit {
         return try bitcoinCore.replacementTransaction(transactionHash: transactionHash, minFee: minFee, type: .cancel(address: bitcoinCore.address(from: publicKey), publicKey: publicKey))
     }
 
+    @available(*, deprecated, message: "Use the async variant. This one throws BitcoinCore.SendError.asyncSignerRequired when the kit was built with an external input signer.")
     public func send(replacementTransaction: ReplacementTransaction) throws -> FullTransaction {
         try bitcoinCore.send(replacementTransaction: replacementTransaction)
+    }
+
+    public func send(replacementTransaction: ReplacementTransaction) async throws -> FullTransaction {
+        try await bitcoinCore.send(replacementTransaction: replacementTransaction)
+    }
+
+    /// Call after the `IHDPublicKeySource` of this kit learns an account public key it did not have.
+    public func publicKeysUpdated() {
+        bitcoinCore.publicKeysUpdated()
     }
 
     public func speedUpTransactionInfo(transactionHash: String) -> (originalTransactionSize: Int, feeRange: Range<Int>)? {

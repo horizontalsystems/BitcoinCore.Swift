@@ -10,11 +10,12 @@ class PublicKeyManager {
 
     private let restoreKeyConverter: IRestoreKeyConverter
     private let storage: IStorage
-    private let hdWallet: HDWallet
+    private let hdWallet: IHDWallet
     private let gapLimit: Int
+    private let fillGapLock = NSLock()
     weak var bloomFilterManager: IBloomFilterManager?
 
-    init(storage: IStorage, hdWallet: HDWallet, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter) {
+    init(storage: IStorage, hdWallet: IHDWallet, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter) {
         self.storage = storage
         self.hdWallet = hdWallet
         self.gapLimit = gapLimit
@@ -30,12 +31,25 @@ class PublicKeyManager {
             let allKeys = publicKeys.sorted(by: { $0.publicKey.index < $1.publicKey.index })
             let lastIndex = allKeys.last?.publicKey.index ?? -1
             let newKeysStartIndex = lastIndex + 1
-            let indices = UInt32(newKeysStartIndex) ..< UInt32(newKeysStartIndex + gapLimit - gapKeysCount)
+            let newKeysEndIndex = newKeysStartIndex + gapLimit - gapKeysCount
 
-            keys = try hdWallet.publicKeys(account: account, indices: indices, external: external)
+            if let lastKey = allKeys.last?.publicKey {
+                // An account is extended only by the wallet its stored keys came from: a source that hands over the key of another
+                // wallet, purpose or account would otherwise give out addresses that the stored ones do not belong with. The last
+                // stored key is derived in the same call as the new ones, so both come from one answer of the source.
+                let derivedKeys = try hdWallet.publicKeys(account: account, indices: UInt32(lastIndex) ..< UInt32(newKeysEndIndex), external: external)
+
+                guard derivedKeys.first(where: { $0.index == lastIndex })?.raw == lastKey.raw else {
+                    throw BitcoinCore.PublicKeySourceError.invalidAccountPublicKey(account: account)
+                }
+
+                keys = derivedKeys.filter { $0.index > lastIndex }
+            } else {
+                keys = try hdWallet.publicKeys(account: account, indices: UInt32(newKeysStartIndex) ..< UInt32(newKeysEndIndex), external: external)
+            }
         }
 
-        try addKeys(keys: keys)
+        try store(keys: keys)
     }
 
     private func gapKeysCount(publicKeyResults publicKeysWithUsedStates: [PublicKeyWithUsedState]) -> Int {
@@ -73,6 +87,19 @@ extension PublicKeyManager: IPublicKeyManager {
     }
 
     func fillGap() throws {
+        do {
+            try fillGapLock.locked { try fillAccountGaps() }
+        } catch let error as BitcoinCore.PublicKeySourceError {
+            // The known accounts are filled: their filter is rebuilt as after any gap fill, since a caller may be here because
+            // the filter expired. The caller retries for the missing account.
+            try bloomFilterManager?.regenerateBloomFilter()
+            throw error
+        }
+
+        try bloomFilterManager?.regenerateBloomFilter()
+    }
+
+    private func fillAccountGaps() throws {
         let publicKeysWithUsedStates = try storage.publicKeysWithUsedState()
         let requiredAccountsCount: Int
 
@@ -86,13 +113,24 @@ extension PublicKeyManager: IPublicKeyManager {
             try fillGap(publicKeysWithUsedStates: publicKeysWithUsedStates, account: i, external: true)
             try fillGap(publicKeysWithUsedStates: publicKeysWithUsedStates, account: i, external: false)
         }
-
-        try bloomFilterManager?.regenerateBloomFilter()
     }
 
+    /// The keys of an address scan. Held off while a gap fill runs, so that no row is added between the comparison and the write.
     func addKeys(keys: [PublicKey]) throws {
+        try fillGapLock.locked { try store(keys: keys) }
+    }
+
+    private func store(keys: [PublicKey]) throws {
         guard !keys.isEmpty else {
             return
+        }
+
+        // The table replaces the row of a path that is written again. A key that differs from the stored one of its path comes
+        // from another wallet, purpose or account: nothing of the batch is written.
+        for key in keys {
+            if let storedKey: PublicKey = try storage.publicKey(byPath: key.path), storedKey.raw != key.raw {
+                throw BitcoinCore.PublicKeySourceError.invalidAccountPublicKey(account: key.account)
+            }
         }
 
         try storage.add(publicKeys: keys)
@@ -146,7 +184,7 @@ extension PublicKeyManager: IBloomFilterProvider {
 }
 
 extension PublicKeyManager {
-    public static func instance(storage: IStorage, hdWallet: HDWallet, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter, logger: Logger? = nil) -> PublicKeyManager {
+    static func instance(storage: IStorage, hdWallet: IHDWallet, gapLimit: Int, restoreKeyConverter: IRestoreKeyConverter, logger: Logger? = nil) -> PublicKeyManager {
         let addressManager = PublicKeyManager(storage: storage, hdWallet: hdWallet, gapLimit: gapLimit, restoreKeyConverter: restoreKeyConverter)
 
         do {
